@@ -1,0 +1,56 @@
+name: Build Android APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Test game rules and dice fairness
+        run: node test/sim.mjs
+      - run: npm install
+      - name: Create Android project
+        run: npx cap add android
+      - name: App icon and splash
+        run: npx @capacitor/assets generate --android
+        continue-on-error: true
+      - name: Portrait lock and version number
+        run: |
+          sed -i 's/<activity/<activity android:screenOrientation="portrait"/' android/app/src/main/AndroidManifest.xml
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "version" android/app/build.gradle | head
+      - run: npx cap sync android
+      - name: Use the same signing key every build (so updates install over the old app)
+        run: mkdir -p ~/.android && cp keystore/debug.keystore ~/.android/debug.keystore
+      - name: Build APK
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk LudoFair.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: LudoFair-apk, path: LudoFair.apk }
+      - name: Publish to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Ludo Fair (latest build)
+          body: |
+            Download **LudoFair.apk** below and open it on your Android phone.
+            Build ${{ github.run_number }} from commit ${{ github.sha }}.
+          files: LudoFair.apk
+          make_latest: true
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish web version to GitHub Pages (gh-pages branch)
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./www

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1e1b4b">
+<title>Ludo Fair — Online</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- HOME -->
+<section id="home" class="screen active">
+  <div class="logo">
+    <div class="logo-dice"><span></span><span></span><span></span><span></span></div>
+    <h1>Ludo <b>Fair</b></h1>
+    <p class="tag">Truly random dice · Play online with friends</p>
+  </div>
+  <div class="card">
+    <label>Your name</label>
+    <input id="nameInput" maxlength="14" placeholder="Enter your name">
+    <button id="btnCreate" class="btn primary">🌐 Create Online Room</button>
+    <div class="row">
+      <input id="codeInput" maxlength="5" placeholder="ROOM CODE" autocapitalize="characters">
+      <button id="btnJoin" class="btn">Join</button>
+    </div>
+    <button id="btnResume" class="btn ghost hidden"></button>
+  </div>
+  <div class="card">
+    <label>Play on this phone</label>
+    <div class="row">
+      <button class="btn small" data-local="2">2 Players</button>
+      <button class="btn small" data-local="3">3 Players</button>
+      <button class="btn small" data-local="4">4 Players</button>
+    </div>
+    <button id="btnVsCpu" class="btn small ghost">🤖 You vs 3 Computers</button>
+  </div>
+  <button id="btnFair" class="link">How are the dice fair?</button>
+</section>
+
+<!-- LOBBY -->
+<section id="lobby" class="screen">
+  <div class="topbar"><button class="iconbtn" id="lobbyBack">←</button><span>Room</span><span></span></div>
+  <div class="card center">
+    <p class="muted">Share this code with friends</p>
+    <div id="roomCode" class="code">-----</div>
+    <div class="row">
+      <button id="btnShare" class="btn small primary">📤 Share link</button>
+      <button id="btnCopy" class="btn small">Copy code</button>
+    </div>
+  </div>
+  <div class="card">
+    <label>Players (<span id="pCount">0</span>/4)</label>
+    <ul id="playerList"></ul>
+    <div id="hostControls">
+      <button id="btnAddBot" class="btn small ghost">+ Add Computer</button>
+      <button id="btnStart" class="btn primary">▶ Start Game</button>
+    </div>
+    <p id="waitMsg" class="muted center hidden">Waiting for host to start…</p>
+  </div>
+  <p id="lobbyStatus" class="muted center"></p>
+</section>
+
+<!-- GAME -->
+<section id="game" class="screen">
+  <div class="topbar">
+    <button class="iconbtn" id="gameMenu">☰</button>
+    <span id="gameTitle">Ludo Fair</span>
+    <button class="iconbtn" id="btnStats" title="Dice stats">📊</button>
+  </div>
+  <div id="banner" class="banner hidden"></div>
+  <div class="panels top"><div class="panel" data-color="0"></div><div class="panel" data-color="1"></div></div>
+  <div id="boardWrap"><canvas id="board"></canvas></div>
+  <div class="panels bottom"><div class="panel" data-color="3"></div><div class="panel" data-color="2"></div></div>
+  <div id="log" class="log"></div>
+</section>
+
+<!-- MODALS -->
+<div id="modal" class="modal hidden"><div class="modal-box"><div id="modalBody"></div><button id="modalClose" class="btn">Close</button></div></div>
+<div id="toast" class="toast"></div>
+
+<script src="lib/mqtt.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

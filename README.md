@@ -1,0 +1,26 @@
+# 🎲 Ludo Fair — online 4-player Ludo with truly fair dice
+
+Play Ludo with friends **from their own homes**. Every dice roll comes from the phone's secure random
+generator — each face has exactly a 1-in-6 chance and the dice never looks at what anyone needs.
+
+## Download
+- **Android APK:** [LudoFair.apk](https://github.com/rjlalage/ludo-online/releases/latest/download/LudoFair.apk)
+- **Play in browser (no install):** https://rjlalage.github.io/ludo-online/
+
+## How to play online
+1. Enter your name → **Create Online Room**.
+2. Tap **Share link** and send it on WhatsApp (or tell friends the 5-letter code).
+3. Friends open the app → type the code → **Join**. 2–4 players; add computers for empty seats.
+4. Host taps **Start**. Keep the host's app open — the host phone is the referee that rolls the dice.
+
+## Rules
+- Roll a 6 to bring a token out. A 6, a capture, or reaching home gives another roll.
+- Three 6s in a row loses the turn. Star and start squares are safe.
+- Exact roll needed to reach home. First to bring all 4 tokens home wins.
+- 25-second turn timer online; if a player is away, their turn is played automatically.
+
+## How it works
+- `www/engine.js` — rules + fair dice (`crypto.getRandomValues` with rejection sampling)
+- `www/net.js` — online rooms over public MQTT servers (no own server needed)
+- `www/app.js` — board, lobby, animations
+- Every push to `main` builds the APK with GitHub Actions (Capacitor) and publishes it to Releases.
