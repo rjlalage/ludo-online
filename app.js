@@ -5,6 +5,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const WEB_URL = 'https://rjlalage.github.io/ludo-online/';
 const STEP_MS = 140;
+const TURN_MS = +(new URLSearchParams(location.search).get('turnms')) || 60000; // 1 minute per turn, then the dice rolls automatically
 
 // ---------- identity ----------
 let myPid = localStorage.getItem('ludo_pid');
@@ -45,7 +46,7 @@ class Host {
     this.emit = emit;
     this.room = { code: '', mode, phase: 'lobby', players: [], game: null, seq: 0, hostPid: myPid };
     this.timer = null; this.deadline = 0; this.animUntil = 0;
-    this.lastSeen = {};
+    this.lastSeen = {}; this.lastChat = {};
     if (mode === 'online') this.presence = setInterval(() => this.checkPresence(), 5000);
   }
   checkPresence() {
@@ -112,6 +113,19 @@ class Host {
         r.players = r.players.filter(p => p.bot || p.online || p.pid === myPid);
         return this.publish(false);
       }
+      case 'chat': {
+        const p = r.players.find(p => p.pid === a.pid) || (this.mode === 'local' ? r.players[0] : null);
+        if (!p) return;
+        const text = String(a.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!text) return;
+        const now = Date.now();
+        if (now - (this.lastChat[a.pid] || 0) < 700) return; // anti-spam
+        this.lastChat[a.pid] = now;
+        r.chat = r.chat || []; r.chatNo = (r.chatNo || 0) + 1;
+        r.chat.push({ n: r.chatNo, pid: a.pid, name: p.name, text, t: now });
+        if (r.chat.length > 50) r.chat.shift();
+        return this.publish(false);
+      }
       case 'roll': {
         if (!g || r.phase !== 'playing' || g.rolled) return;
         if (!this.canAct(a.pid)) return;
@@ -120,7 +134,9 @@ class Host {
           this.pendingRoll = setTimeout(() => this.handle(a), this.animUntil - Date.now() + 20);
           return;
         }
+        if (a.auto) g.log.push(`⏰ ${g.seats[g.turn].name}'s time ran out — auto dice`);
         applyRoll(g, fairDie());
+        if (a.auto) this.autoRollNo = g.rollNo;
         this.animUntil = Date.now() + 650;
         return this.publish(true);
       }
@@ -172,11 +188,18 @@ class Host {
       this.timer = setTimeout(() => this.handle({ type: 'move', pid: '__host__', token: moves[0] }), wait + 450);
       return;
     }
+    if (g.rolled && this.autoRollNo === g.rollNo) { // timed out on the dice → finish the move too
+      this.timer = setTimeout(() => this.handle({ type: 'move', pid: '__host__', token: botChoose(g) }), wait + 900);
+      return;
+    }
     if (this.mode === 'online') {
-      const offline = seat.online === false;
-      this.turnTotal = offline ? 4000 : 25000;
+      const offline = seat.online === false; // player has left/closed app → don't make everyone wait
+      this.turnTotal = offline ? 8000 : TURN_MS;
       this.deadline = Date.now() + wait + this.turnTotal;
-      this.timer = setTimeout(act, wait + this.turnTotal);
+      this.timer = setTimeout(() => {
+        if (!g.rolled) this.handle({ type: 'roll', pid: '__host__', auto: true });
+        else { g.log.push(`⏰ ${seat.name}'s time ran out — auto move`); this.handle({ type: 'move', pid: '__host__', token: botChoose(g) }); }
+      }, wait + this.turnTotal);
     }
   }
 }
@@ -251,6 +274,7 @@ function leave() {
     if (S.role === 'local') clearTimeout(S.host.timer);
   }
   S = null; room = null; anim = null; shownMove = 0; shownRoll = 0;
+  seenChat = 0; unread = 0; updateBadges(); $('#chat').classList.add('hidden'); $('#chatList').innerHTML = '';
   $('#banner').classList.add('hidden');
   refreshResume();
   show('home');
@@ -277,6 +301,7 @@ function onState(st) {
   if (!st || (room && st.code === room.code && st.seq < room.seq)) return;
   const first = !room || room.code !== st.code;
   room = st;
+  renderChat(first);
   if (st.phase === 'lobby') { renderLobby(); show('lobby'); return; }
   const g = st.game;
   if (first || !$('#game').classList.contains('active')) {
@@ -346,7 +371,7 @@ function renderPanels(rolledNow) {
     const mine = turn && isMyTurn() && !g.rolled;
     el.innerHTML = `<div class="die ${mine ? 'mine' : ''}" style="${turn ? '' : ''}">${dieHTML(g.rollSeat === si ? dieVal : null)}</div>
       <div class="info"><div class="pn" style="color:${COLOR_HEX[COLORS[ci]]}">${esc(s.name)}${s.pid === myPid && room.mode === 'online' ? ' (you)' : ''}</div>
-      <div class="ps">${online} ${status}</div></div><div class="timer"></div>`;
+      <div class="ps">${online} ${status} <b class="cd"></b></div></div><div class="timer"></div>`;
     const die = el.querySelector('.die');
     if (mine) die.onclick = () => {
       beep(300, .05); send({ type: 'roll' }); die.classList.remove('mine');
@@ -375,9 +400,11 @@ function renderLog() {
 // timer bars
 setInterval(() => {
   const bar = document.querySelector('.panel.turn .timer');
+  const cd = document.querySelector('.panel.turn .cd');
   if (!bar) return;
-  if (!deadlineLocal || !totalLocal) { bar.style.width = '0'; return; }
+  if (!deadlineLocal || !totalLocal) { bar.style.width = '0'; if (cd) cd.textContent = ''; return; }
   const left = Math.max(0, deadlineLocal - Date.now());
+  if (cd) { const sec = Math.ceil(left / 1000); cd.textContent = sec <= 60 ? `⏱ ${sec}s` : ''; cd.style.color = left < 10000 ? '#fca5a5' : ''; }
   bar.style.width = (100 * left / totalLocal) + '%';
   bar.style.background = left < 6000 ? '#ef4444' : '#fff';
 }, 200);
@@ -622,3 +649,56 @@ if (qRoom) $('#codeInput').value = qRoom.toUpperCase();
 
 // Expose for testing
 window.__ludo = { get room() { return room; }, send, get S() { return S; } };
+
+// =====================================================================
+// CHAT
+// =====================================================================
+let seenChat = 0, unread = 0;
+const QUICK = ['Good luck! 🍀', 'Nice move 👏', 'Hurry up ⏰', 'Oops 😅', '😂', '😡', 'Well played 🤝', 'Bye 👋'];
+$('#chatQuick').innerHTML = QUICK.map(q => `<button class="qchip">${q}</button>`).join('');
+$$('#chatQuick .qchip').forEach(b => b.onclick = () => sendChat(b.textContent));
+function sendChat(text) {
+  text = (text || '').trim();
+  if (!text || !S) return;
+  send({ type: 'chat', text });
+  $('#chatInput').value = '';
+}
+$('#chatSend').onclick = () => sendChat($('#chatInput').value);
+$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat($('#chatInput').value); });
+function openChat() { $('#chat').classList.remove('hidden'); unread = 0; updateBadges(); const l = $('#chatList'); l.scrollTop = l.scrollHeight; }
+$$('.chatBtn').forEach(b => b.onclick = openChat);
+$('#chatClose').onclick = () => $('#chat').classList.add('hidden');
+function updateBadges() { $$('.chatBtn .badge').forEach(b => { b.textContent = unread; b.classList.toggle('hidden', !unread); }); }
+function colorOfPid(pid) {
+  if (room && room.game) { const s = room.game.seats.find(s => s.pid === pid); if (s) return COLOR_HEX[COLORS[s.color]]; }
+  if (room) { const i = room.players.findIndex(p => p.pid === pid); const order = room.players.length === 2 ? [0, 2] : [0, 1, 2, 3]; if (i >= 0) return COLOR_HEX[COLORS[order[i]]]; }
+  return '#fff';
+}
+function renderChat(first) {
+  const online = room && room.mode === 'online';
+  $$('.chatBtn').forEach(b => b.classList.toggle('hidden', !online));
+  if (!online) return;
+  const list = room.chat || [];
+  if (first) seenChat = room.chatNo || 0;
+  const fresh = list.filter(m => m.n > seenChat);
+  if (!fresh.length && !first) return;
+  seenChat = room.chatNo || seenChat;
+  const el = $('#chatList');
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+  el.innerHTML = list.length ? list.map(m => `<div class="msg ${m.pid === myPid ? 'me' : ''}"><b style="color:${colorOfPid(m.pid)}">${esc(m.name)}</b> ${esc(m.text)}</div>`).join('') : '<p class="muted center">No messages yet — say hi 👋</p>';
+  if (atBottom || fresh.some(m => m.pid === myPid)) el.scrollTop = el.scrollHeight;
+  const chatOpen = !$('#chat').classList.contains('hidden');
+  for (const m of fresh) {
+    if (m.pid === myPid) continue;
+    if (!chatOpen) { unread++; bubble(m); }
+    beep(1200, .05, 'sine', .08);
+  }
+  updateBadges();
+}
+let bubbleT;
+function bubble(m) {
+  const b = $('#chatBubble');
+  b.innerHTML = `<b style="color:${colorOfPid(m.pid)}">${esc(m.name)}:</b> ${esc(m.text)}`;
+  b.classList.add('show'); clearTimeout(bubbleT); bubbleT = setTimeout(() => b.classList.remove('show'), 3500);
+}
+$('#chatBubble').onclick = openChat;
