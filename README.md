@@ -17,7 +17,8 @@ generator — each face has exactly a 1-in-6 chance and the dice never looks at 
 - Roll a 6 to bring a token out. A 6, a capture, or reaching home gives another roll.
 - Three 6s in a row loses the turn. Star and start squares are safe.
 - Exact roll needed to reach home. First to bring all 4 tokens home wins.
-- 25-second turn timer online; if a player is away, their turn is played automatically.
+- 💬 In-game chat with quick messages (lobby and game).
+- ⏱ 1-minute turn timer online: if time runs out, the dice rolls automatically and the move is made automatically. Players who have left get 8 seconds.
 
 ## How it works
 - `www/engine.js` — rules + fair dice (`crypto.getRandomValues` with rejection sampling)
