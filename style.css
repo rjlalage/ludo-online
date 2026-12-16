@@ -36,7 +36,7 @@ input:focus{border-color:var(--acc)}
 .dot.off{background:#ef4444}
 #hostControls{display:flex;flex-direction:column;gap:8px}
 #game{gap:6px;padding-top:max(8px,env(safe-area-inset-top))}
-.panels{width:100%;display:flex;justify-content:space-between;gap:8px}
+.panels{width:100%;max-width:620px;display:flex;justify-content:space-between;gap:8px}
 .panel{flex:1;max-width:48%;min-height:64px;border-radius:14px;padding:6px 8px;display:flex;align-items:center;gap:8px;background:#0003;border:2px solid transparent;transition:all .2s;position:relative;overflow:hidden}
 .panel.empty{visibility:hidden}
 .panel[data-color="1"],.panel[data-color="2"]{flex-direction:row-reverse;text-align:right}
