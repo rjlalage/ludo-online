@@ -2,5 +2,5 @@
   "appId": "com.rahullalage.ludofair",
   "appName": "Ludo Fair",
   "webDir": "www",
-  "android": { "backgroundColor": "#1e1b4b" }
+  "android": { "backgroundColor": "#1a1140" }
 }
