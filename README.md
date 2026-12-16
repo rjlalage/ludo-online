@@ -22,6 +22,9 @@ generator — each face has exactly a 1-in-6 chance and the dice never looks at 
 
 ## How it works
 - `www/engine.js` — rules + fair dice (`crypto.getRandomValues` with rejection sampling)
-- `www/net.js` — online rooms over public MQTT servers (no own server needed)
+- `worker/index.js` — online game server (Cloudflare Workers + Durable Objects, free plan): each room runs on the server, rolls the dice and runs the 1-minute timers
+- `www/hostcore.js` — the referee logic, shared by the server and offline mode
+- `www/net.js` — connects the app to the server (auto-reconnect)
 - `www/app.js` — board, lobby, animations
-- Every push to `main` builds the APK with GitHub Actions (Capacitor) and publishes it to Releases.
+- Every push to `main`: GitHub Actions builds the APK and website; Cloudflare redeploys the server.
+- Server: https://ludo-fair.rjlalage.workers.dev
