@@ -311,3 +311,25 @@ th{font-family:var(--display);font-weight:800;color:var(--gold);font-size:15px}
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
 :focus-visible{outline:3px solid var(--gold-hi);outline-offset:2px}
+
+/* --- clearer dice: only the active player's die is visible; blank before rolling --- */
+.die{visibility:hidden}
+.die.shown,.die.mine,.die.rolling{visibility:visible}
+.die.blank .f i.on{background:none!important;box-shadow:none!important}
+.die.blank .f1::after{content:"?";position:absolute;inset:0;display:grid;place-items:center;font:800 calc(var(--ds)*.55)/1 inherit;color:#6b5aa8}
+.die .f1{position:absolute}
+/* big result on the board after every roll */
+#rollPop{position:absolute;left:50%;top:50%;z-index:5;pointer-events:none;transform:translate(-50%,-50%) scale(.6);opacity:0;
+  background:linear-gradient(180deg,#2a1d5ef2,#160e38f2);border:3px solid var(--pc,#ffc23d);border-radius:22px;padding:10px 22px 12px;text-align:center;
+  box-shadow:0 12px 30px #000a,0 0 24px color-mix(in srgb,var(--pc,#ffc23d) 60%,transparent);color:#fff;min-width:150px}
+#rollPop.show{animation:rpIn 1.15s cubic-bezier(.2,.9,.3,1.2) forwards}
+@keyframes rpIn{0%{opacity:0;transform:translate(-50%,-50%) scale(.5)}14%{opacity:1;transform:translate(-50%,-50%) scale(1.08)}24%{transform:translate(-50%,-50%) scale(1)}82%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-50%) scale(.92)}}
+.rp-who{font-weight:800;font-size:15px;color:var(--pc,#ffc23d);text-shadow:0 1px 2px #000;white-space:nowrap}
+.rp-row{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:4px}
+.rp-face{width:54px;height:54px;position:relative}
+.rp-face .f{position:absolute;inset:0;border-radius:12px;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);padding:7px;background:linear-gradient(145deg,#fff,#e4e0f0);box-shadow:0 3px 0 #a99fc9,0 6px 12px #0006}
+.rp-face .f i{border-radius:50%;margin:2px}
+.rp-face .f i.on{background:radial-gradient(circle at 40% 35%,#4b3a7a,#1c1240 70%)}
+.rp-face .f1 i.on{background:radial-gradient(circle at 40% 35%,#ff6d5c,#b81d14 70%);margin:-1px}
+.rp-num{font-size:58px;font-weight:900;line-height:1;color:#fff;text-shadow:0 3px 0 color-mix(in srgb,var(--pc,#ffc23d) 70%,#000),0 6px 14px #000a}
+.rp-sub{margin-top:6px;font-size:13px;font-weight:700;color:#ffe08a}
