@@ -1,10 +1,20 @@
-import { COLORS, COLOR_HEX, TRACK, HOME_COL, START, HOME, tokenCell, legalMoves } from './engine.js';
+import { COLORS, TRACK, HOME_COL, START, HOME, BASE_SPOTS, tokenCell, legalMoves } from './engine.js';
 import { HostCore, STEP_MS } from './hostcore.js';
 import { connectRoom, makeCode } from './net.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const WEB_URL = 'https://rjlalage.github.io/ludo-online/';
+
+// ---------- palette (UI only; rules live in engine.js) ----------
+const PAL = {
+  green: { base: '#1fa855', hi: '#6fe39a', lo: '#0d6a33', tint: '#d7f5e2' },
+  yellow: { base: '#f5b70a', hi: '#ffe27a', lo: '#a86f00', tint: '#fff0c4' },
+  blue: { base: '#2f6fe4', hi: '#86b2ff', lo: '#173d94', tint: '#dbe7ff' },
+  red: { base: '#e8453c', hi: '#ff9b8f', lo: '#931d16', tint: '#ffdcd6' },
+};
+const pal = ci => PAL[COLORS[ci]] || PAL.green;
+const hexOf = ci => pal(ci).base;
 
 // ---------- identity ----------
 let myPid = localStorage.getItem('ludo_pid');
@@ -20,21 +30,70 @@ const myName = () => {
 function show(id) { $$('.screen').forEach(s => s.classList.toggle('active', s.id === id)); if (id === 'game') resize(); }
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2500); }
-function modal(html) { $('#modalBody').innerHTML = html; $('#modal').classList.remove('hidden'); }
-$('#modalClose').onclick = () => $('#modal').classList.add('hidden');
+function modal(html, closeText = 'Close') { $('#modalBody').innerHTML = html; $('#modalClose').textContent = closeText; $('#modal').classList.remove('hidden'); }
+$('#modalClose').onclick = () => { $('#modal').classList.add('hidden'); stopConfetti(); };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-// ---------- sound ----------
-let actx;
-function beep(f = 440, d = 0.06, type = 'sine', v = 0.15) {
-  try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    const o = actx.createOscillator(), g = actx.createGain();
-    o.type = type; o.frequency.value = f; g.gain.value = v;
-    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + d);
-    o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d);
-  } catch { /* no audio */ }
+const icon = (id, cls = 'ic') => `<svg class="${cls}"><use href="#i-${id}"/></svg>`;
+function initials(name) {
+  const w = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  if (!w.length) return '?';
+  return (w.length > 1 && !/^\d+$/.test(w[1]) ? w[0][0] + w[1][0] : w[0].slice(0, 1)).toUpperCase();
 }
+function avatarHTML(name, color, bot, cls = '') {
+  return `<span class="avatar ${cls}" style="--pc:${color}">${bot ? icon('bot') : esc(initials(name))}</span>`;
+}
+// live avatar preview on the home screen
+const meAv = $('#meAvatar');
+const updMe = () => { meAv.textContent = initials($('#nameInput').value || '?'); };
+$('#nameInput').addEventListener('input', updMe); updMe();
+
+// ---------- sound (WebAudio synth, nothing downloaded) ----------
+let actx, noiseBuf, master;
+let soundOn = localStorage.getItem('ludo_sound') !== 'off';
+function ac() {
+  if (!soundOn) return null;
+  try {
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      master = actx.createGain(); master.gain.value = 0.9; master.connect(actx.destination);
+      noiseBuf = actx.createBuffer(1, actx.sampleRate * 0.25, actx.sampleRate);
+      const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  } catch { return null; }
+}
+function tone(f, at = 0, dur = 0.1, type = 'sine', vol = 0.15, f2 = 0) {
+  const a = ac(); if (!a) return;
+  const t = a.currentTime + at;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(master); o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(at = 0, dur = 0.04, freq = 2500, q = 1.5, vol = 0.2) {
+  const a = ac(); if (!a) return;
+  const t = a.currentTime + at;
+  const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+  s.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f).connect(g).connect(master); s.start(t, Math.random() * 0.15); s.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { tone(520, 0, 0.05, 'triangle', 0.08); },
+  rattle() { let t = 0; for (let i = 0; i < 7; i++) { noise(t, 0.035, 1800 + Math.random() * 2200, 2, 0.22); tone(900 + Math.random() * 500, t, 0.03, 'triangle', 0.03); t += 0.045 + i * 0.012; } },
+  land(v) { noise(0, 0.06, 900, 1, 0.3); tone(180, 0, 0.08, 'sine', 0.18, 90); if (v === 6) { tone(988, 0.06, 0.14, 'triangle', 0.12); tone(1319, 0.13, 0.22, 'triangle', 0.12); } },
+  step(k) { tone(760 + k * 26, 0, 0.05, 'triangle', 0.1); noise(0, 0.02, 3000, 3, 0.05); },
+  capture() { tone(640, 0, 0.32, 'sawtooth', 0.09, 110); noise(0, 0.18, 400, 0.8, 0.35); tone(90, 0.02, 0.2, 'sine', 0.25, 50); },
+  home() { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.08, 0.22, 'triangle', 0.12)); tone(1568, 0.32, 0.35, 'sine', 0.06); },
+  turn() { tone(784, 0, 0.35, 'sine', 0.13); tone(1568, 0, 0.18, 'sine', 0.03); tone(1175, 0.12, 0.5, 'sine', 0.13); tone(2350, 0.12, 0.2, 'sine', 0.03); },
+  chat() { tone(880, 0, 0.08, 'sine', 0.08, 1400); },
+  tick() { tone(1500, 0, 0.03, 'square', 0.025); },
+  win() { [523, 659, 784, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.11, 0.26, 'triangle', 0.12)); tone(1047, 0.66, 0.7, 'sine', 0.1); },
+};
+const vib = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch { } };
 
 // =====================================================================
 // SESSION (what this device is doing)
@@ -48,8 +107,7 @@ function startOnline(code, create) {
   show('lobby');
   $('#roomCode').textContent = create ? '·····' : code;
   $('#lobbyStatus').textContent = 'Connecting to game server…';
-  $('#hostControls').classList.add('hidden'); $('#waitMsg').classList.add('hidden'); $('#playerList').innerHTML = '';
-  const me = { code, create };
+  $('#hostControls').classList.add('hidden'); $('#waitMsg').classList.add('hidden'); $('#playerList').innerHTML = ''; $('#emptySlots').innerHTML = '';
   S = { role: 'online', code };
   localStorage.setItem('ludo_last', JSON.stringify({ code, t: Date.now() }));
   S.net = connectRoom({
@@ -92,10 +150,11 @@ function leave(silent) {
     if (S.role === 'online') { try { if (!silent) S.net.send({ type: 'leave' }); } catch { } setTimeout(((n) => () => n.close())(S.net), 300); if (!silent) localStorage.removeItem('ludo_last'); }
     if (S.role === 'local') clearTimeout(S.io.t);
   }
-  S = null; room = null; anim = null; shownMove = 0; shownRoll = 0;
+  S = null; room = null; anim = null; shownMove = 0; shownRoll = 0; fx = [];
   seenChat = 0; unread = 0; updateBadges(); $('#chat').classList.add('hidden'); $('#chatList').innerHTML = '';
-  $('#modal').classList.add('hidden');
+  $('#modal').classList.add('hidden'); stopConfetti();
   netOffline = false; $('#banner').classList.add('hidden');
+  $$('.panel').forEach(p => { p.dataset.key = ''; p.innerHTML = ''; });
   refreshResume();
   show('home');
 }
@@ -135,8 +194,13 @@ function onState(st) {
   renderLog();
   const key = g.turn + ':' + (g.rollNo || 0) + ':' + g.rolled;
   if (key !== lastTurnKey) {
+    const prevTurn = lastTurnKey.split(':')[0];
     lastTurnKey = key;
-    if (isMyTurn() && !g.rolled && navigator.vibrate) navigator.vibrate(60);
+    if (isMyTurn() && !g.rolled) {
+      vib(60);
+      // chime when the turn comes to me (not on every extra roll after a 6)
+      if (String(g.turn) !== prevTurn) setTimeout(() => isMyTurn() && SFX.turn(), rolledNow ? 700 : 150);
+    }
   }
   if (st.phase === 'over') setTimeout(showResults, 1200);
 }
@@ -148,16 +212,25 @@ function isMyTurn() {
   return s.pid === myPid;
 }
 
+const LOBBY_ORDER = n => n === 2 ? [0, 2] : [0, 1, 2, 3];
 function renderLobby() {
   $('#roomCode').textContent = room.code;
   $('#pCount').textContent = room.players.length;
   const isHost = room.hostPid === myPid;
-  const order = room.players.length === 2 ? [0, 2] : [0, 1, 2, 3];
-  $('#playerList').innerHTML = room.players.map((p, i) => `
-    <li><span class="chip" style="background:${COLOR_HEX[COLORS[order[i]] ?? 'green']}"></span>
-    <span class="nm">${esc(p.name)}${p.pid === myPid ? ' (you)' : ''}${p.pid === room.hostPid ? ' 👑' : ''}${!p.bot && !p.online ? ' (away)' : ''}${p.bot ? ' 🤖' : ''}</span>
-    ${p.bot ? '' : `<span class="dot ${p.online ? '' : 'off'}"></span>`}
-    ${isHost && p.pid !== room.hostPid ? `<button class="x" data-kick="${p.pid}">✕</button>` : ''}</li>`).join('');
+  const order = LOBBY_ORDER(room.players.length);
+  $('#playerList').innerHTML = room.players.map((p, i) => {
+    const col = hexOf(order[i] ?? 0);
+    const tags = [];
+    if (p.pid === myPid) tags.push('<span class="tagpill">You</span>');
+    if (p.pid === room.hostPid) tags.push('<span class="tagpill host">Host</span>');
+    const sub = p.bot ? 'Computer player' : p.online ? '<span class="dot"></span> Online' : '<span class="dot off"></span> Away';
+    return `<li style="--pc:${col}">${avatarHTML(p.name, col, p.bot)}
+    <span class="nm"><b>${esc(p.name)}</b><small>${sub} ${tags.join('')}</small></span>
+    ${isHost && p.pid !== room.hostPid ? `<button class="x" data-kick="${p.pid}" aria-label="Remove ${esc(p.name)}">${icon('close')}</button>` : ''}</li>`;
+  }).join('');
+  const empty = Math.max(0, 4 - room.players.length);
+  $('#emptySlots').innerHTML = Array.from({ length: empty }, () =>
+    `<li><span class="avatar">?</span><span class="slot-wait"><span class="dots"><i></i><i></i><i></i></span>Waiting for a player</span></li>`).join('');
   $$('[data-kick]').forEach(b => b.onclick = () => send({ type: 'kick', target: b.dataset.kick }));
   $('#hostControls').classList.toggle('hidden', !isHost);
   $('#waitMsg').classList.toggle('hidden', isHost);
@@ -166,74 +239,137 @@ function renderLobby() {
   $('#lobbyStatus').textContent = '';
 }
 
+// ---------- 3D die ----------
 const PIPS = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
-function dieHTML(v) { return Array.from({ length: 9 }, (_, i) => `<i class="${v && PIPS[v].includes(i) ? 'on' : ''}"></i>`).join(''); }
+const faceHTML = v => `<div class="f f${v}">${Array.from({ length: 9 }, (_, i) => `<i class="${PIPS[v].includes(i) ? 'on' : ''}"></i>`).join('')}</div>`;
+const CUBE_HTML = `<div class="tilt"><div class="cube">${[1, 2, 3, 4, 5, 6].map(faceHTML).join('')}</div></div>`;
+const FACE_ROT = { 1: [0, 0], 2: [90, 0], 3: [0, -90], 4: [0, 90], 5: [-90, 0], 6: [0, 180] };
+function setDie(die, v, spin) {
+  const cube = die.querySelector('.cube');
+  const cur = die._rot || { x: 0, y: 0 };
+  const [fx, fy] = FACE_ROT[v || 6];
+  // pick the equivalent angle near (or, when spinning, well past) the current one
+  const near = (c, f, extra) => f + 360 * Math.ceil((c + extra - f) / 360 - (extra ? 0 : 0.5));
+  const x = near(cur.x, fx, spin ? 720 : 0), y = near(cur.y, fy, spin ? 360 : 0);
+  die._rot = { x, y }; die.dataset.v = v;
+  cube.style.setProperty('--rx', x + 'deg'); cube.style.setProperty('--ry', y + 'deg');
+}
+function rollDie(die, v) {
+  die.classList.remove('wait', 'rolling'); void die.offsetWidth;
+  die.classList.add('rolling');
+  setDie(die, v, true);
+  SFX.rattle();
+  clearTimeout(die._t);
+  die._t = setTimeout(() => { die.classList.remove('rolling'); SFX.land(v); if (v === 6) vib(30); }, 600);
+}
+
+// ---------- player panels (built once per seat, then updated in place) ----------
+function buildPanel(el, s, ci) {
+  const you = s.pid === myPid && room.mode === 'online';
+  el.innerHTML = `<div class="pn"></div>
+    <div class="av">${avatarHTML(s.name, hexOf(ci), s.bot)}
+    <svg class="timer" viewBox="0 0 50 50"><circle class="trk" cx="25" cy="25" r="23"/><circle class="prg" cx="25" cy="25" r="23"/></svg>${you ? '<span class="you">You</span>' : ''}</div>
+    <div class="ps"><span class="pips"><i></i><i></i><i></i><i></i></span><span class="st"></span><b class="cd"></b></div>
+    <div class="die">${CUBE_HTML}</div>`;
+  el._die = el.querySelector('.die'); el._pn = el.querySelector('.pn'); el._st = el.querySelector('.st');
+  el._pips = [...el.querySelectorAll('.pips i')];
+  setDie(el._die, 6, false);
+}
 
 function renderPanels(rolledNow) {
   const g = room.game;
   $$('.panel').forEach(el => {
     const ci = +el.dataset.color;
     const si = g.seats.findIndex(s => s.color === ci);
-    if (si < 0) { el.className = 'panel empty'; el.innerHTML = ''; return; }
+    if (si < 0) { el.className = 'panel empty'; el.innerHTML = ''; el.dataset.key = ''; return; }
     const s = g.seats[si];
+    const key = `${room.code}|${room.mode}|${s.pid}|${s.name}|${s.bot}`;
+    if (el.dataset.key !== key) { el.dataset.key = key; buildPanel(el, s, ci); }
     const turn = room.phase === 'playing' && g.turn === si;
-    el.className = 'panel' + (turn ? ' turn' : '');
-    el.style.setProperty('--pc', COLOR_HEX[COLORS[ci]]);
-    const home = s.tokens.filter(p => p === HOME).length;
     const rank = g.ranking.indexOf(si);
-    const status = rank >= 0 ? `🏆 #${rank + 1}` : `${home}/4 home`;
-    const online = s.bot ? '🤖' : room.mode === 'online' ? `<span class="dot ${s.online === false ? 'off' : ''}"></span>` : '';
-    const dieVal = g.rollSeat === si ? g.dice : (turn ? g.dice : null);
+    el.className = 'panel' + (turn ? ' turn' : '') + (rank >= 0 ? ' done' : '');
+    el.style.setProperty('--pc', hexOf(ci));
+    el._pn.textContent = s.name;
+    const home = s.tokens.filter(p => p === HOME).length;
+    el._pips.forEach((p, i) => p.classList.toggle('on', i < home));
+    el._st.innerHTML = rank >= 0 ? `<span class="medal">${['1st', '2nd', '3rd', '4th'][rank]}</span>`
+      : (room.mode === 'online' && !s.bot && s.online === false ? '<span class="off">away</span>' : '');
+    if (!turn) { const cd = el.querySelector('.cd'); cd.textContent = ''; el.classList.remove('timed'); }
+
+    const die = el._die;
     const mine = turn && isMyTurn() && !g.rolled;
-    el.innerHTML = `<div class="die ${mine ? 'mine' : ''}" style="${turn ? '' : ''}">${dieHTML(g.rollSeat === si ? dieVal : null)}</div>
-      <div class="info"><div class="pn" style="color:${COLOR_HEX[COLORS[ci]]}">${esc(s.name)}${s.pid === myPid && room.mode === 'online' ? ' (you)' : ''}</div>
-      <div class="ps">${online} ${status} <b class="cd"></b></div></div><div class="timer"></div>`;
-    const die = el.querySelector('.die');
-    if (mine) die.onclick = () => {
-      beep(300, .05); send({ type: 'roll' }); die.classList.remove('mine');
-      const rn = g.rollNo; setTimeout(() => { if (room && room.game && room.game.rollNo === rn && isMyTurn() && !room.game.rolled) renderPanels(false); }, 2500);
-    };
-    if (rolledNow && g.rollSeat === si) {
-      die.classList.add('rolling');
-      let k = 0; const iv = setInterval(() => { die.innerHTML = dieHTML(1 + ((k++ * 7 + 3) % 6)); beep(500 + k * 40, .03, 'square', .04); }, 60);
-      setTimeout(() => { clearInterval(iv); die.innerHTML = dieHTML(g.dice); die.classList.remove('rolling'); beep(g.dice === 6 ? 880 : 520, .12, 'triangle', .15); }, 480);
+    die.classList.toggle('shown', g.rollSeat === si);
+    if (rolledNow && g.rollSeat === si) rollDie(die, g.dice);
+    else if (!die.classList.contains('rolling')) {
+      // the roller's die shows the number; other dice keep their last face, dimmed
+      if (g.rollSeat === si && g.dice && +die.dataset.v !== g.dice) setDie(die, g.dice, false);
     }
+    if (!mine) die.classList.remove('wait');
+    die.classList.toggle('mine', mine);
+    let hint = die.querySelector('.tap-hint');
+    if (mine && !hint) { hint = document.createElement('span'); hint.className = 'tap-hint'; hint.textContent = 'Tap to roll'; die.appendChild(hint); }
+    if (!mine && hint) hint.remove();
+    die.onclick = mine ? () => {
+      SFX.tap(); send({ type: 'roll' }); die.classList.remove('mine'); die.classList.add('wait');
+      const h = die.querySelector('.tap-hint'); if (h) h.remove();
+      const rn = g.rollNo; setTimeout(() => { if (room && room.game && room.game.rollNo === rn && isMyTurn() && !room.game.rolled) renderPanels(false); }, 2500);
+    } : null;
   });
 }
 
 function renderLog() {
   const g = room.game;
   const cur = g.seats[g.turn];
-  let msg = g.log.length ? g.log[g.log.length - 1] : '';
+  const last = g.log.length ? g.log[g.log.length - 1] : '';
+  let now = '', me = false;
   if (room.phase === 'playing') {
-    const who = isMyTurn() ? (S.role === 'local' ? `${cur.name}'s turn` : 'Your turn') : `${cur.name}'s turn`;
-    msg = (isMyTurn() ? (g.rolled ? `${who} — tap a glowing token` : `${who} — tap the dice 🎲`) : (g.rolled ? `${cur.name} is moving…` : `${cur.name} is rolling…`)) + (msg ? ' · ' + msg : '');
-  }
-  $('#log').textContent = msg;
+    me = isMyTurn();
+    const hotSeat = S.role === 'local' && g.seats.filter(s => !s.bot).length > 1;
+    const who = me ? (hotSeat ? `${cur.name}, your turn` : 'Your turn') : `${cur.name}`;
+    now = me ? (g.rolled ? `${who} — tap a glowing token` : `${who} — tap the dice`) : (g.rolled ? `${who} is moving…` : `${who} is rolling…`);
+  } else if (room.phase === 'over') now = 'Game over';
+  $('#log').innerHTML = `<span class="now ${me ? 'me' : ''}">${esc(now)}</span>${last ? `<span class="last">${esc(last)}</span>` : ''}`;
   $('#gameTitle').textContent = room.mode === 'online' ? 'Room ' + room.code : 'Ludo Fair';
 }
 
-// timer bars
+// turn timer ring around the avatar
+const RING = 144.5;
+let lastTickSec = 0;
 setInterval(() => {
-  const bar = document.querySelector('.panel.turn .timer');
-  const cd = document.querySelector('.panel.turn .cd');
-  if (!bar) return;
-  if (!deadlineLocal || !totalLocal) { bar.style.width = '0'; if (cd) cd.textContent = ''; return; }
+  const p = document.querySelector('.panel.turn');
+  if (!p) return;
+  const ring = p.querySelector('.timer'), prg = p.querySelector('.timer .prg'), cd = p.querySelector('.cd');
+  if (!prg) return;
+  if (!deadlineLocal || !totalLocal) { p.classList.remove('timed'); prg.style.strokeDashoffset = RING; if (cd) cd.textContent = ''; return; }
+  p.classList.add('timed');
   const left = Math.max(0, deadlineLocal - Date.now());
-  if (cd) { const sec = Math.ceil(left / 1000); cd.textContent = sec <= 60 ? `⏱ ${sec}s` : ''; cd.style.color = left < 10000 ? '#fca5a5' : ''; }
-  bar.style.width = (100 * left / totalLocal) + '%';
-  bar.style.background = left < 6000 ? '#ef4444' : '#fff';
+  const sec = Math.ceil(left / 1000);
+  if (cd) { cd.textContent = sec <= 60 ? `${sec}s` : ''; cd.classList.toggle('low', left < 10000); }
+  prg.style.strokeDashoffset = (RING * (1 - left / totalLocal)).toFixed(1);
+  ring.classList.toggle('low', left < 10000);
+  if (isMyTurn() && sec <= 5 && sec > 0 && sec !== lastTickSec) { lastTickSec = sec; SFX.tick(); }
 }, 200);
 
 function showResults() {
   if (!room || room.phase !== 'over') return;
   const g = room.game;
-  const medals = ['🥇', '🥈', '🥉', '4️⃣'];
-  modal(`<h2>Game Over</h2>${g.ranking.map((si, i) => `<div class="rank">${medals[i]} <span style="color:${COLOR_HEX[COLORS[g.seats[si].color]]};font-weight:800">${esc(g.seats[si].name)}</span></div>`).join('')}
-    ${S && S.role === 'online' && room.hostPid === myPid ? '<button class="btn primary" id="again">Play again (same room)</button>' : ''}
-    <button class="btn ghost" id="quit">Back to menu</button>`);
-  const a = $('#again'); if (a) a.onclick = () => { $('#modal').classList.add('hidden'); send({ type: 'again' }); };
+  const seat = si => g.seats[si];
+  const pod = (si, place) => si === undefined ? '' : `<div class="pod p${place}" style="--pc:${hexOf(seat(si).color)}">
+      ${place === 1 ? '<span class="crown">👑</span>' : ''}${avatarHTML(seat(si).name, hexOf(seat(si).color), seat(si).bot)}
+      <span class="nm">${esc(seat(si).name)}</span><div class="step">${place}</div></div>`;
+  const r = g.ranking;
+  const winner = seat(r[0]);
+  const iWon = winner && (S && S.role === 'local' ? !winner.bot : winner.pid === myPid);
+  const head = iWon ? 'You won!' : `${esc(winner ? winner.name : '')} wins!`;
+  const rest = r.slice(3).map((si, i) => `<div class="rank"><span class="num">${i + 4}</span>${avatarHTML(seat(si).name, hexOf(seat(si).color), seat(si).bot)}<span>${esc(seat(si).name)}</span></div>`).join('');
+  modal(`<div class="results"><h2>${head}</h2><p class="winner-line">Final standings</p>
+    <div class="podium">${pod(r[1], 2)}${pod(r[0], 1)}${pod(r[2], 3)}</div>${rest}</div>
+    ${S && S.role === 'online' && room.hostPid === myPid ? `<button class="btn primary big" id="again">${icon('redo')}Play again</button>` : ''}
+    <button class="btn ${S && S.role === 'online' && room.hostPid === myPid ? 'ghost' : 'primary big'}" id="quit">Back to menu</button>`, 'See the board');
+  const a = $('#again'); if (a) a.onclick = () => { $('#modal').classList.add('hidden'); stopConfetti(); send({ type: 'again' }); };
   $('#quit').onclick = () => { $('#modal').classList.add('hidden'); leave(); };
+  SFX.win(); vib([60, 60, 120]);
+  confetti(r.slice(0, 1).map(si => hexOf(seat(si).color)));
 }
 
 function showStats() {
@@ -243,167 +379,353 @@ function showStats() {
   const rows = g.seats.map((s, si) => {
     const st = g.stats[si]; st.forEach((v, i) => all[i] += v);
     const tot = st.reduce((a, b) => a + b, 0);
-    return `<tr><td style="color:${COLOR_HEX[COLORS[s.color]]};font-weight:700;text-align:left">${esc(s.name)}</td>${st.map(v => `<td>${v}</td>`).join('')}<td><b>${tot}</b></td></tr>`;
+    return `<tr><td><span class="statname" style="--pc:${hexOf(s.color)}"><i></i>${esc(s.name)}</span></td>${st.map(v => `<td>${v}</td>`).join('')}<td><b>${tot}</b></td></tr>`;
   }).join('');
   const total = all.reduce((a, b) => a + b, 0) || 1;
-  const bars = all.map((v, i) => `<tr><td>${i + 1}</td><td style="width:70%"><div class="bar" style="width:${(v / total * 100 / (1 / 6 * 100) * 50).toFixed(0)}%"></div></td><td>${(v / total * 100).toFixed(1)}%</td></tr>`).join('');
-  modal(`<h2>📊 Dice record</h2><p class="muted">Every roll in this game. Each face should come up about 16.7% of the time — over many rolls you will see them even out.</p>
-    <table><tr><th></th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>Σ</th></tr>${rows}</table>
-    <table>${bars}</table>`);
+  const bars = all.map((v, i) => `<tr><td class="face"><span class="mini-die">${i + 1}</span></td><td style="width:70%"><div class="bartrack"><div class="bar" style="width:${Math.min(100, v / total * 100 / (1 / 6 * 100) * 50).toFixed(0)}%"></div></div></td><td>${(v / total * 100).toFixed(1)}%</td></tr>`).join('');
+  modal(`<h2>${icon('chart')}Dice record</h2><p class="muted">Every roll in this game. Each face should land about 16.7% of the time (the dashed line). Over many rolls they even out.</p>
+    <table><tr><th></th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>All</th></tr>${rows}</table>
+    <table class="bars">${bars}</table>`);
 }
 
 function showFair() {
-  modal(`<h2>🎲 Fair dice — no tricks</h2>
+  modal(`<h2>${icon('dice')}Fair dice, no tricks</h2>
   <p>Many Ludo apps are accused of "helping" the dice — giving your opponent exactly the number they need. <b>Ludo Fair doesn't do that.</b></p>
   <ul>
-  <li>Every roll comes from your phone's <b>secure random generator</b> (<code>crypto.getRandomValues</code>), the same kind used for passwords and encryption.</li>
+  <li>Every roll comes from a <b>secure random generator</b> (<code>crypto.getRandomValues</code>), the same kind used for passwords and encryption.</li>
   <li>Each face 1–6 has exactly the same 1-in-6 chance. The dice <b>never</b> looks at the board, whose turn it is, or what number anyone needs.</li>
   <li>In online games the dice are rolled on the game server, not on anyone's phone, so no player can fake a number.</li>
-  <li>Tap 📊 during a game to see every roll counted.</li>
+  <li>Tap the chart button during a game to see every roll counted.</li>
   </ul>
   <p class="muted">Real randomness means streaks still happen — sometimes your opponent will get the 6 they need. That's luck, not the app.</p>`);
 }
+
+// ---------- confetti (only runs while the results are showing) ----------
+let confT = null;
+function confetti(extra = []) {
+  const c = $('#confetti'); const x = c.getContext('2d');
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = innerWidth, H = innerHeight;
+  c.width = W * dpr; c.height = H * dpr; x.setTransform(dpr, 0, 0, dpr, 0, 0); c.style.display = 'block';
+  const cols = ['#ffc23d', '#ffe08a', '#1fa855', '#2f6fe4', '#e8453c', '#ffffff', ...extra, ...extra];
+  const P = Array.from({ length: 110 }, (_, i) => ({
+    x: W / 2 + (Math.random() - .5) * 60, y: H * 0.32, vx: (Math.random() - .5) * 13, vy: -6 - Math.random() * 11,
+    w: 6 + Math.random() * 6, h: 4 + Math.random() * 6, r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: cols[i % cols.length], d: Math.random() * 400,
+  }));
+  const t0 = performance.now();
+  cancelAnimationFrame(confT);
+  const step = now => {
+    const el = now - t0;
+    x.clearRect(0, 0, W, H);
+    for (const p of P) {
+      if (el < p.d) continue;
+      p.vy += 0.32; p.vx *= 0.985; p.vy *= 0.985; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      x.save(); x.translate(p.x, p.y); x.rotate(p.r); x.scale(1, Math.cos(p.r * 2)); x.fillStyle = p.c; x.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); x.restore();
+    }
+    if (el < 4200) confT = requestAnimationFrame(step); else stopConfetti();
+  };
+  confT = requestAnimationFrame(step);
+}
+function stopConfetti() { cancelAnimationFrame(confT); const c = $('#confetti'); c.style.display = 'none'; }
 
 // =====================================================================
 // BOARD (canvas)
 // =====================================================================
 const cv = $('#board'), ctx = cv.getContext('2d');
-let CS = 20, SIZE = 300;
+let CS = 20, SIZE = 300, DPR = 1;
+const wideMQ = window.matchMedia('(min-width: 900px) and (min-aspect-ratio: 5/4)');
 function resize() {
-  const avail = Math.min(window.innerWidth - 16, window.innerHeight - 230, 620);
-  SIZE = Math.max(260, Math.floor(avail / 15) * 15);
+  const avail = wideMQ.matches
+    ? Math.min(window.innerHeight - 150, window.innerWidth - 2 * 270 - 60, 760)
+    : Math.min(window.innerWidth - 26, window.innerHeight - 330, 600);
+  SIZE = Math.max(255, Math.floor(avail / 15) * 15);
   CS = SIZE / 15;
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = SIZE * dpr; cv.height = SIZE * dpr;
+  DPR = Math.min(3, window.devicePixelRatio || 1);
+  cv.width = SIZE * DPR; cv.height = SIZE * DPR;
   cv.style.width = SIZE + 'px'; cv.style.height = SIZE + 'px';
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  boardCache = null;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  document.documentElement.style.setProperty('--bw', SIZE + 'px');
+  boardCache = null; sprites = null; lastDrawKey = '';
 }
 window.addEventListener('resize', resize);
 
-let boardCache = null;
-function drawStar(x, y, r, color) {
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r;
-    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
-  }
-  ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+function roundRect(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+function starPath(c, x, y, r, inner = 0.45) {
+  c.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * inner : r; c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); }
+  c.closePath();
 }
+
+let boardCache = null;
 function drawBoardBase() {
   const off = document.createElement('canvas');
-  const dpr = window.devicePixelRatio || 1;
-  off.width = SIZE * dpr; off.height = SIZE * dpr;
-  const c = off.getContext('2d'); c.scale(dpr, dpr);
-  const save = ctx; // draw with helper using c
-  c.fillStyle = '#fff'; c.fillRect(0, 0, SIZE, SIZE);
+  off.width = SIZE * DPR; off.height = SIZE * DPR;
+  const c = off.getContext('2d'); c.scale(DPR, DPR);
+  const u = CS;
+  // board ground
+  c.fillStyle = '#e6d6b6'; c.fillRect(0, 0, SIZE, SIZE);
+
+  // --- home bases ---
   const corners = [[0, 0], [0, 9], [9, 9], [9, 0]];
   corners.forEach(([r, col], ci) => {
-    const hex = COLOR_HEX[COLORS[ci]];
-    c.fillStyle = hex; c.fillRect(col * CS, r * CS, 6 * CS, 6 * CS);
-    c.fillStyle = '#fff'; roundRect(c, (col + 0.8) * CS, (r + 0.8) * CS, 4.4 * CS, 4.4 * CS, CS * 0.6); c.fill();
-    for (const [br, bc] of [[1.5, 1.5], [1.5, 3.5], [3.5, 1.5], [3.5, 3.5]]) {
-      c.beginPath(); c.arc((col + bc) * CS, (r + br) * CS, CS * 0.62, 0, 7);
-      c.fillStyle = hex + '55'; c.fill(); c.lineWidth = 2; c.strokeStyle = hex; c.stroke();
+    const P = pal(ci), x0 = col * u, y0 = r * u, s = 6 * u;
+    let gr = c.createLinearGradient(x0, y0, x0 + s, y0 + s);
+    gr.addColorStop(0, P.hi); gr.addColorStop(0.45, P.base); gr.addColorStop(1, P.lo);
+    c.fillStyle = gr; c.fillRect(x0, y0, s, s);
+    // subtle rangoli rings in the corner
+    c.save(); c.beginPath(); c.rect(x0, y0, s, s); c.clip();
+    c.strokeStyle = '#ffffff22'; c.lineWidth = Math.max(1, u * 0.05);
+    for (let k = 1; k <= 4; k++) { c.beginPath(); c.arc(x0 + 3 * u, y0 + 3 * u, k * 0.95 * u + 2.6 * u, 0, 7); c.stroke(); }
+    c.restore();
+    // courtyard
+    const cx = x0 + 0.8 * u, cy = y0 + 0.8 * u, cw = 4.4 * u;
+    c.save(); c.shadowColor = '#0006'; c.shadowBlur = u * 0.4; c.shadowOffsetY = u * 0.08;
+    roundRect(c, cx, cy, cw, cw, u * 0.75); c.fillStyle = '#fffaf0'; c.fill(); c.restore();
+    gr = c.createRadialGradient(cx + cw * 0.4, cy + cw * 0.35, u * 0.3, cx + cw / 2, cy + cw / 2, cw * 0.75);
+    gr.addColorStop(0, '#fffdf8'); gr.addColorStop(1, P.tint);
+    roundRect(c, cx, cy, cw, cw, u * 0.75); c.fillStyle = gr; c.fill();
+    c.lineWidth = Math.max(1, u * 0.06); c.strokeStyle = P.lo + '55'; c.stroke();
+    // token wells
+    for (const [br, bc] of BASE_SPOTS[ci]) {
+      const wx = bc * u, wy = br * u, wr = u * 0.66;
+      const g2 = c.createRadialGradient(wx, wy - wr * 0.3, wr * 0.1, wx, wy, wr);
+      g2.addColorStop(0, P.base); g2.addColorStop(1, P.lo);
+      c.beginPath(); c.arc(wx, wy, wr, 0, 7); c.fillStyle = g2; c.fill();
+      c.beginPath(); c.arc(wx, wy + wr * 0.08, wr * 0.78, 0, 7); c.fillStyle = '#00000030'; c.fill();
+      c.beginPath(); c.arc(wx, wy, wr, 0, 7); c.lineWidth = Math.max(1.5, u * 0.08); c.strokeStyle = '#ffffffcc'; c.stroke();
     }
   });
-  // track
-  c.lineWidth = 1; c.strokeStyle = '#9ca3af';
-  TRACK.forEach(([r, col], i) => {
-    let fill = '#fff';
-    const si = START.indexOf(i);
-    if (si >= 0) fill = COLOR_HEX[COLORS[si]];
-    c.fillStyle = fill; c.fillRect(col * CS, r * CS, CS, CS); c.strokeRect(col * CS, r * CS, CS, CS);
-  });
-  HOME_COL.forEach((cells, ci) => cells.forEach(([r, col]) => {
-    c.fillStyle = COLOR_HEX[COLORS[ci]]; c.fillRect(col * CS, r * CS, CS, CS); c.strokeRect(col * CS, r * CS, CS, CS);
-  }));
-  // center triangles
-  const cx = 7.5 * CS, cy = 7.5 * CS, a = 6 * CS, b = 9 * CS;
-  const tri = (pts, col) => { c.beginPath(); pts.forEach(([x, y]) => c.lineTo(x, y)); c.closePath(); c.fillStyle = col; c.fill(); c.stroke(); };
-  tri([[a, a], [a, b], [cx, cy]], COLOR_HEX.green);
-  tri([[a, a], [b, a], [cx, cy]], COLOR_HEX.yellow);
-  tri([[b, a], [b, b], [cx, cy]], COLOR_HEX.blue);
-  tri([[a, b], [b, b], [cx, cy]], COLOR_HEX.red);
-  boardCache = off;
-  // stars + start arrows drawn on main ctx after
-  return save;
-}
-function roundRect(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
 
+  // --- track cells ---
+  const cell = (r, col, fill, fill2) => {
+    const x = col * u, y = r * u, g = 0.06 * u;
+    roundRect(c, x + g, y + g, u - 2 * g, u - 2 * g, u * 0.16);
+    if (fill2) { const gr = c.createLinearGradient(x, y, x, y + u); gr.addColorStop(0, fill); gr.addColorStop(1, fill2); c.fillStyle = gr; } else c.fillStyle = fill;
+    c.fill();
+  };
+  TRACK.forEach(([r, col]) => cell(r, col, '#fffdf6', '#f6ecd8'));
+  HOME_COL.forEach((cells, ci) => cells.forEach(([r, col]) => cell(r, col, pal(ci).hi, pal(ci).base)));
+  START.forEach((ti, ci) => { const [r, col] = TRACK[ti]; cell(r, col, pal(ci).hi, pal(ci).base); });
+
+  // safe stars on start squares (white) and star squares (gold)
+  START.forEach(i => { const [r, col] = TRACK[i]; starPath(c, (col + .5) * u, (r + .5) * u, u * .34); c.fillStyle = '#ffffffee'; c.fill(); c.lineWidth = 1; c.strokeStyle = '#0003'; c.stroke(); });
+  [8, 21, 34, 47].forEach(i => {
+    const [r, col] = TRACK[i], x = (col + .5) * u, y = (r + .5) * u;
+    starPath(c, x, y + u * 0.03, u * .36); c.fillStyle = '#0000001a'; c.fill();
+    starPath(c, x, y, u * .36); const gr = c.createLinearGradient(x, y - u * .36, x, y + u * .36); gr.addColorStop(0, '#ffe08a'); gr.addColorStop(1, '#e59a0c'); c.fillStyle = gr; c.fill();
+    c.lineWidth = Math.max(1, u * 0.04); c.strokeStyle = '#a86200'; c.stroke();
+  });
+  // entry arrows into each home column
+  COLORS.forEach((_, ci) => {
+    const [r, col] = TRACK[(START[ci] + 50) % 52];
+    const [hr, hc] = HOME_COL[ci][0];
+    const dx = hc - col, dy = hr - r;
+    const x = (col + .5) * u, y = (r + .5) * u;
+    c.save(); c.translate(x, y); c.rotate(Math.atan2(dy, dx));
+    c.beginPath(); c.moveTo(u * 0.34, 0); c.lineTo(-u * 0.06, -u * 0.3); c.lineTo(-u * 0.06, -u * 0.12); c.lineTo(-u * 0.34, -u * 0.12);
+    c.lineTo(-u * 0.34, u * 0.12); c.lineTo(-u * 0.06, u * 0.12); c.lineTo(-u * 0.06, u * 0.3); c.closePath();
+    c.fillStyle = pal(ci).base; c.fill(); c.lineWidth = 1; c.strokeStyle = pal(ci).lo; c.stroke();
+    c.restore();
+  });
+
+  // --- center finish ---
+  const cx = 7.5 * u, cy = 7.5 * u, a = 6 * u, b = 9 * u;
+  const tri = (pts, ci) => {
+    const P = pal(ci);
+    c.beginPath(); pts.forEach(([x, y]) => c.lineTo(x, y)); c.closePath();
+    const mx = (pts[0][0] + pts[1][0]) / 2, my = (pts[0][1] + pts[1][1]) / 2;
+    const gr = c.createLinearGradient(mx, my, cx, cy); gr.addColorStop(0, P.hi); gr.addColorStop(0.5, P.base); gr.addColorStop(1, P.lo);
+    c.fillStyle = gr; c.fill(); c.lineWidth = Math.max(1.5, u * 0.07); c.strokeStyle = '#fffaf0'; c.stroke();
+  };
+  tri([[a, a], [a, b], [cx, cy]], 0);
+  tri([[a, a], [b, a], [cx, cy]], 1);
+  tri([[b, a], [b, b], [cx, cy]], 2);
+  tri([[a, b], [b, b], [cx, cy]], 3);
+  c.beginPath(); c.arc(cx, cy, u * 0.42, 0, 7); c.fillStyle = '#fffaf0'; c.fill();
+  starPath(c, cx, cy, u * 0.3); const sg = c.createLinearGradient(cx, cy - u * .3, cx, cy + u * .3); sg.addColorStop(0, '#ffe08a'); sg.addColorStop(1, '#e59a0c'); c.fillStyle = sg; c.fill();
+  // soft vignette
+  const vg = c.createRadialGradient(SIZE / 2, SIZE / 2, SIZE * 0.45, SIZE / 2, SIZE / 2, SIZE * 0.75);
+  vg.addColorStop(0, '#0000'); vg.addColorStop(1, '#00000026'); c.fillStyle = vg; c.fillRect(0, 0, SIZE, SIZE);
+  boardCache = off;
+}
+
+// ---------- pawn sprites (drawn once per size) ----------
+let sprites = null;
+const SPR_W = 1.0, SPR_H = 1.3, SPR_AY = 0.9; // in cell units; anchor (0.5, 0.9) sits on the cell centre
+function makeSprite(ci) {
+  const P = pal(ci), u = CS * 1.15;
+  const cnv = document.createElement('canvas');
+  cnv.width = Math.ceil(SPR_W * u * DPR); cnv.height = Math.ceil(SPR_H * u * DPR);
+  const c = cnv.getContext('2d'); c.scale(DPR, DPR);
+  const X = v => v * u;
+  // ground shadow
+  let g = c.createRadialGradient(X(.5), X(1.16), 0, X(.5), X(1.16), X(.4));
+  g.addColorStop(0, '#000000a0'); g.addColorStop(1, '#0000');
+  c.save(); c.translate(X(.5), X(1.16)); c.scale(1, .32); c.beginPath(); c.arc(0, 0, X(.42), 0, 7); c.restore(); c.fillStyle = g; c.fill();
+  const silhouette = () => {
+    c.beginPath();
+    c.moveTo(X(.17), X(1.04));
+    c.bezierCurveTo(X(.17), X(.86), X(.36), X(.78), X(.4), X(.56));
+    c.arc(X(.5), X(.36), X(.215), Math.PI * 0.68, Math.PI * 2.32);
+    c.bezierCurveTo(X(.64), X(.78), X(.83), X(.86), X(.83), X(1.04));
+    c.ellipse(X(.5), X(1.04), X(.33), X(.11), 0, 0, Math.PI);
+    c.closePath();
+  };
+  // white outline for contrast on any square
+  silhouette(); c.lineJoin = 'round'; c.lineWidth = X(.1); c.strokeStyle = '#fff'; c.stroke();
+  c.lineWidth = X(.035); c.strokeStyle = P.lo; c.stroke();
+  // body
+  silhouette();
+  g = c.createLinearGradient(X(.15), 0, X(.85), 0);
+  g.addColorStop(0, P.hi); g.addColorStop(0.42, P.base); g.addColorStop(1, P.lo);
+  c.fillStyle = g; c.fill();
+  // base rim
+  c.beginPath(); c.ellipse(X(.5), X(1.0), X(.31), X(.085), 0, 0, 7);
+  g = c.createLinearGradient(0, X(.92), 0, X(1.08)); g.addColorStop(0, '#ffffff55'); g.addColorStop(1, '#00000033'); c.fillStyle = g; c.fill();
+  // collar
+  c.beginPath(); c.ellipse(X(.5), X(.6), X(.15), X(.05), 0, 0, 7); c.fillStyle = P.lo + 'aa'; c.fill();
+  // head
+  g = c.createRadialGradient(X(.42), X(.27), X(.02), X(.5), X(.36), X(.24));
+  g.addColorStop(0, '#ffffff'); g.addColorStop(0.18, P.hi); g.addColorStop(0.65, P.base); g.addColorStop(1, P.lo);
+  c.beginPath(); c.arc(X(.5), X(.36), X(.205), 0, 7); c.fillStyle = g; c.fill();
+  // body sheen
+  c.beginPath(); c.ellipse(X(.36), X(.86), X(.05), X(.13), 0.35, 0, 7); c.fillStyle = '#ffffff50'; c.fill();
+  cnv.u = u;
+  return cnv;
+}
+function drawPawn(ci, x, y, scale = 1, lift = 0) {
+  if (!sprites) sprites = [0, 1, 2, 3].map(makeSprite);
+  const s = sprites[ci], u = s.u * scale;
+  if (lift > 0) { // shadow stays on the ground while the pawn hops
+    ctx.save(); ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.ellipse(x, y + u * 0.2, u * 0.3, u * 0.1, 0, 0, 7); ctx.fillStyle = '#000'; ctx.fill(); ctx.restore();
+  }
+  ctx.drawImage(s, x - u * 0.5, y - u * SPR_AY - lift, u * SPR_W, u * SPR_H);
+}
+
+// ---------- effects ----------
+let fx = [];
+function addFx(kind, x, y, color) { fx.push({ kind, x, y, color, t0: performance.now(), dur: kind === 'home' ? 900 : 650 }); }
+function drawFx(now) {
+  fx = fx.filter(f => now - f.t0 < f.dur);
+  for (const f of fx) {
+    const t = (now - f.t0) / f.dur, e = 1 - Math.pow(1 - t, 3);
+    ctx.save();
+    ctx.globalAlpha = 1 - t;
+    ctx.beginPath(); ctx.arc(f.x, f.y, CS * (0.3 + e * (f.kind === 'home' ? 2.2 : 1.4)), 0, 7);
+    ctx.lineWidth = CS * 0.14 * (1 - t) + 1; ctx.strokeStyle = f.kind === 'home' ? '#ffe08a' : '#fff'; ctx.stroke();
+    const n = f.kind === 'home' ? 16 : 12;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * Math.PI * 2 + (i % 2) * 0.2, d = CS * (0.4 + e * (f.kind === 'home' ? 2.4 : 1.6) * (i % 2 ? 0.75 : 1));
+      const px = f.x + Math.cos(a) * d, py = f.y + Math.sin(a) * d + (f.kind === 'home' ? 0 : e * CS * 0.6);
+      ctx.fillStyle = i % 3 === 0 ? '#fff' : f.color;
+      if (f.kind === 'home') { starPath(ctx, px, py, CS * 0.18 * (1 - t * 0.5)); ctx.fill(); }
+      else { ctx.beginPath(); ctx.arc(px, py, CS * 0.1 * (1 - t * 0.6), 0, 7); ctx.fill(); }
+    }
+    ctx.restore();
+  }
+}
+
+// ---------- token animation ----------
+const posOf = (color, p, ti) => { const [r, c] = tokenCell(color, p, ti); return [c * CS, r * CS]; };
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const FLY_MS = 480;
 function displayTokens(now) {
-  // returns array per seat of displayed progress (with animation)
+  // progress per seat (for grouping) + free-flying overrides for animated tokens
   const g = room.game;
   const disp = g.seats.map(s => s.tokens.slice());
+  const fly = {};
   if (anim) {
-    const lm = anim.lm;
+    const lm = anim.lm, color = g.seats[lm.seat].color;
     const el = now - anim.t0;
     const steps = lm.from < 0 ? 1 : lm.to - lm.from;
-    const k = Math.min(steps, Math.floor(el / STEP_MS));
-    const done = el >= steps * STEP_MS + 120;
-    if (!done) {
-      disp[lm.seat][lm.token] = lm.from < 0 ? (k >= 1 ? 0 : -1) : lm.from + k;
+    const moveDur = steps * STEP_MS;
+    if (el < moveDur) {
+      const k = Math.floor(el / STEP_MS), f = (el - k * STEP_MS) / STEP_MS;
+      const pA = lm.from < 0 ? -1 : lm.from + k, pB = lm.from < 0 ? 0 : lm.from + k + 1;
+      const [ax, ay] = posOf(color, pA, lm.token), [bx, by] = posOf(color, pB, lm.token);
+      const e = ease(f);
+      fly[lm.seat + ':' + lm.token] = { x: ax + (bx - ax) * e, y: ay + (by - ay) * e, lift: Math.sin(Math.PI * f) * CS * (lm.from < 0 ? 0.9 : 0.45), s: 1 + Math.sin(Math.PI * f) * 0.08 };
       lm.captured.forEach(cp => disp[cp.seat][cp.token] = cp.from);
-      if (k !== anim.lastK) { anim.lastK = k; if (k > 0) beep(660 + k * 20, .04, 'sine', .08); }
+      if (k !== anim.lastK) { if (anim.lastK !== undefined) SFX.step(k); anim.lastK = k; }
     } else {
-      if (!anim.ended) { anim.ended = true; if (lm.captured.length) { beep(200, .25, 'sawtooth', .12); navigator.vibrate && navigator.vibrate(120); } else if (lm.to === HOME) beep(1046, .25, 'triangle', .15); }
-      if (el > steps * STEP_MS + 600) anim = null;
+      if (!anim.ended) {
+        anim.ended = true; SFX.step(steps);
+        const [ex, ey] = posOf(color, lm.to, lm.token);
+        if (lm.captured.length) { SFX.capture(); vib(120); addFx('burst', ex, ey, hexOf(color)); }
+        if (lm.to === HOME) { SFX.home(); addFx('home', 7.5 * CS, 7.5 * CS, hexOf(color)); }
+      }
+      const t = (el - moveDur) / FLY_MS;
+      if (t < 1) lm.captured.forEach(cp => {
+        const oc = g.seats[cp.seat].color;
+        const [ax, ay] = posOf(oc, cp.from, cp.token), [bx, by] = posOf(oc, -1, cp.token);
+        const e = ease(t);
+        fly[cp.seat + ':' + cp.token] = { x: ax + (bx - ax) * e, y: ay + (by - ay) * e, lift: Math.sin(Math.PI * t) * CS * 2.2, s: 1 + Math.sin(Math.PI * t) * 0.3 };
+      });
+      if (el > moveDur + (lm.captured.length ? FLY_MS + 150 : 250)) anim = null;
     }
   }
-  return disp;
+  return { disp, fly };
 }
 
-let hitTargets = [];
+let hitTargets = [], lastDrawKey = '';
 function draw(now) {
   requestAnimationFrame(draw);
   if (!room || !room.game || !$('#game').classList.contains('active')) return;
+  const g = room.game;
+  const myMoves = (isMyTurn() && g.rolled && !anim) ? legalMoves(g) : [];
+  // nothing moving → skip redrawing (saves battery on cheap phones)
+  const key = room.seq + ':' + SIZE + ':' + room.code;
+  if (!anim && !myMoves.length && !fx.length && key === lastDrawKey) return;
+  lastDrawKey = key;
   if (!boardCache) drawBoardBase();
   ctx.clearRect(0, 0, SIZE, SIZE);
   ctx.drawImage(boardCache, 0, 0, SIZE, SIZE);
-  [8, 21, 34, 47].forEach(i => { const [r, c] = TRACK[i]; drawStar((c + .5) * CS, (r + .5) * CS, CS * .38, '#9ca3af'); });
-  START.forEach(i => { const [r, c] = TRACK[i]; drawStar((c + .5) * CS, (r + .5) * CS, CS * .32, '#ffffffcc'); });
 
-  const g = room.game;
-  const disp = displayTokens(now);
-  // group by cell
+  const { disp, fly } = displayTokens(now);
   const groups = {};
   const items = [];
   g.seats.forEach((s, si) => disp[si].forEach((p, ti) => {
+    const f = fly[si + ':' + ti];
     const [r, c] = tokenCell(s.color, p, ti);
     const key = p < 0 ? `b${si}${ti}` : p >= HOME ? `h${si}` : `${r},${c}`;
-    (groups[key] = groups[key] || []).push(items.length);
-    items.push({ si, ti, p, r, c, color: s.color });
+    if (!f) (groups[key] = groups[key] || []).push(items.length);
+    items.push({ si, ti, p, r, c, color: s.color, key, f });
   }));
-  const myMoves = (isMyTurn() && g.rolled && !anim) ? legalMoves(g) : [];
   hitTargets = [];
-  // draw tokens, moving-turn player on top
-  const order = items.map((_, i) => i).sort((a, b) => (items[a].si === g.turn) - (items[b].si === g.turn));
-  for (const idx of order) {
-    const it = items[idx];
-    const key = it.p < 0 ? `b${it.si}${it.ti}` : it.p >= HOME ? `h${it.si}` : `${it.r},${it.c}`;
-    const grp = groups[key];
-    let x = it.c * CS, y = it.r * CS, rad = CS * 0.38;
+  for (const it of items) {
+    it.x = it.c * CS; it.y = it.r * CS; it.s = 1; it.lift = 0;
+    if (it.f) { it.x = it.f.x; it.y = it.f.y; it.s = it.f.s; it.lift = it.f.lift; continue; }
+    const grp = groups[it.key];
     if (grp.length > 1) {
-      const k = grp.indexOf(idx), n = grp.length;
+      const k = grp.indexOf(items.indexOf(it)), n = grp.length;
       const ang = (k / n) * Math.PI * 2 - Math.PI / 4;
-      const spread = it.p >= HOME ? CS * 0.28 : CS * 0.2;
-      x += Math.cos(ang) * spread; y += Math.sin(ang) * spread; rad *= n > 2 ? 0.62 : 0.75;
+      const spread = it.p >= HOME ? CS * 0.26 : CS * 0.2;
+      it.x += Math.cos(ang) * spread; it.y += Math.sin(ang) * spread; it.s = n > 2 ? 0.6 : 0.74;
     }
-    const hex = COLOR_HEX[COLORS[it.color]];
-    const movable = it.si === g.turn && myMoves.includes(it.ti);
-    if (movable) {
-      const pulse = (Math.sin(now / 160) + 1) / 2;
-      ctx.beginPath(); ctx.arc(x, y, rad + 4 + pulse * 4, 0, 7); ctx.fillStyle = '#fbbf24aa'; ctx.fill();
-      hitTargets.push({ x, y, r: Math.max(rad + 8, CS * 0.6), ti: it.ti });
-    }
-    ctx.beginPath(); ctx.arc(x + 1.5, y + 2.5, rad, 0, 7); ctx.fillStyle = '#0005'; ctx.fill();
-    ctx.beginPath(); ctx.arc(x, y, rad, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
-    ctx.beginPath(); ctx.arc(x, y, rad * 0.78, 0, 7);
-    const gr = ctx.createRadialGradient(x - rad * .3, y - rad * .3, rad * .1, x, y, rad);
-    gr.addColorStop(0, '#ffffffaa'); gr.addColorStop(0.35, hex); gr.addColorStop(1, hex);
-    ctx.fillStyle = gr; ctx.fill();
-    ctx.lineWidth = 1; ctx.strokeStyle = '#0006'; ctx.stroke();
+    if (it.p >= HOME) it.s *= 0.85;
+    it.movable = it.si === g.turn && myMoves.includes(it.ti);
   }
+  // draw order: back to front, movable and flying tokens on top
+  const ord = items.slice().sort((a, b) => ((a.movable ? 1 : 0) + (a.f ? 2 : 0) - (b.movable ? 1 : 0) - (b.f ? 2 : 0)) || (a.y - b.y));
+  const pulse = (Math.sin(now / 170) + 1) / 2;
+  for (const it of ord) if (it.movable) { // glowing ground ring under movable tokens
+    const rx = CS * (0.5 + pulse * 0.12) * Math.max(it.s, 0.8), ry = rx * 0.55, gy = it.y + CS * 0.16 * it.s;
+    ctx.save();
+    ctx.beginPath(); ctx.ellipse(it.x, gy, rx * 1.25, ry * 1.25, 0, 0, 7); ctx.fillStyle = `rgba(255,194,61,${0.25 + pulse * 0.25})`; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(it.x, gy, rx, ry, 0, 0, 7); ctx.lineWidth = Math.max(3, CS * 0.13); ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(it.x, gy, rx, ry, 0, 0, 7); ctx.lineWidth = Math.max(1.5, CS * 0.06); ctx.strokeStyle = '#ffb21c'; ctx.stroke();
+    ctx.restore();
+    hitTargets.push({ x: it.x, y: it.y - CS * 0.2, r: Math.max(CS * 0.85, 18), ti: it.ti });
+  }
+  for (const it of ord) drawPawn(it.color, it.x, it.y, it.s, it.lift + (it.movable ? pulse * CS * 0.08 : 0));
+  for (const it of ord) if (it.movable) { // bouncing pointer above movable tokens
+    const ty = it.y - CS * (1.08 * Math.max(it.s, 0.8) + 0.05) - pulse * CS * 0.16;
+    const w = CS * 0.3;
+    const ty2 = Math.max(ty, w * 1.05 + 3);
+    ctx.beginPath(); ctx.moveTo(it.x - w, ty2 - w * 1.05); ctx.lineTo(it.x + w, ty2 - w * 1.05); ctx.lineTo(it.x, ty2); ctx.closePath();
+    ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = '#3b1d00'; ctx.stroke(); ctx.fillStyle = '#ffd34d'; ctx.fill();
+  }
+  drawFx(now);
 }
 requestAnimationFrame(draw);
 
@@ -413,7 +735,7 @@ cv.addEventListener('pointerdown', e => {
   const x = e.clientX - rc.left, y = e.clientY - rc.top;
   let best = null, bd = 1e9;
   for (const h of hitTargets) { const d = Math.hypot(h.x - x, h.y - y); if (d < h.r && d < bd) { bd = d; best = h; } }
-  if (best) { hitTargets = []; send({ type: 'move', token: best.ti }); }
+  if (best) { hitTargets = []; SFX.tap(); send({ type: 'move', token: best.ti }); }
 });
 
 // =====================================================================
@@ -442,7 +764,11 @@ $('#btnShare').onclick = async () => {
   else { navigator.clipboard?.writeText(text); toast('Invite copied — paste it in WhatsApp'); }
 };
 $('#gameMenu').onclick = () => {
-  modal(`<h2>Menu</h2><button class="btn" id="mFair">How are dice fair?</button><button class="btn ghost" id="mLeave">Leave game</button>`);
+  modal(`<h2>Menu</h2>
+    <div class="menu-row"><b>Sound</b><button class="switch ${soundOn ? 'on' : ''}" id="mSound" aria-label="Sound"></button></div>
+    <button class="btn" id="mFair">${icon('dice')}How are the dice fair?</button>
+    <button class="btn ghost" id="mLeave">Leave game</button>`);
+  $('#mSound').onclick = e => { soundOn = !soundOn; localStorage.setItem('ludo_sound', soundOn ? 'on' : 'off'); e.currentTarget.classList.toggle('on', soundOn); if (soundOn) SFX.tap(); };
   $('#mFair').onclick = showFair;
   $('#mLeave').onclick = () => { $('#modal').classList.add('hidden'); leave(); };
 };
@@ -454,7 +780,7 @@ function refreshResume() {
     localStorage.removeItem('ludo_host'); // old version's data
     const c = JSON.parse(localStorage.getItem('ludo_last') || 'null');
     if (c && Date.now() - c.t < 6 * 3600e3) {
-      btn.textContent = `↻ Rejoin room ${c.code}`; btn.classList.remove('hidden');
+      btn.innerHTML = `${icon('redo')}Rejoin room ${esc(c.code)}`; btn.classList.remove('hidden');
       btn.onclick = () => { myName(); startOnline(c.code, false); };
     }
   } catch { }
@@ -464,7 +790,7 @@ const qRoom = new URLSearchParams(location.search).get('room');
 if (qRoom) $('#codeInput').value = qRoom.toUpperCase();
 
 // Expose for testing
-window.__ludo = { get room() { return room; }, send, get S() { return S; } };
+window.__ludo = { get room() { return room; }, send, get S() { return S; }, get hitTargets() { return hitTargets; }, showResults, confetti };
 
 // =====================================================================
 // CHAT
@@ -486,9 +812,9 @@ $$('.chatBtn').forEach(b => b.onclick = openChat);
 $('#chatClose').onclick = () => $('#chat').classList.add('hidden');
 function updateBadges() { $$('.chatBtn .badge').forEach(b => { b.textContent = unread; b.classList.toggle('hidden', !unread); }); }
 function colorOfPid(pid) {
-  if (room && room.game) { const s = room.game.seats.find(s => s.pid === pid); if (s) return COLOR_HEX[COLORS[s.color]]; }
-  if (room) { const i = room.players.findIndex(p => p.pid === pid); const order = room.players.length === 2 ? [0, 2] : [0, 1, 2, 3]; if (i >= 0) return COLOR_HEX[COLORS[order[i]]]; }
-  return '#fff';
+  if (room && room.game) { const s = room.game.seats.find(s => s.pid === pid); if (s) return hexOf(s.color); }
+  if (room) { const i = room.players.findIndex(p => p.pid === pid); const order = LOBBY_ORDER(room.players.length); if (i >= 0) return hexOf(order[i] ?? 0); }
+  return '#8a7fc0';
 }
 function renderChat(first) {
   const online = room && room.mode === 'online';
@@ -501,20 +827,24 @@ function renderChat(first) {
   seenChat = room.chatNo || seenChat;
   const el = $('#chatList');
   const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
-  el.innerHTML = list.length ? list.map(m => `<div class="msg ${m.pid === myPid ? 'me' : ''}"><b style="color:${colorOfPid(m.pid)}">${esc(m.name)}</b> ${esc(m.text)}</div>`).join('') : '<p class="muted center">No messages yet — say hi 👋</p>';
+  el.innerHTML = list.length ? list.map(m => {
+    const col = colorOfPid(m.pid), me = m.pid === myPid;
+    return `<div class="msg ${me ? 'me' : ''}">${avatarHTML(m.name, col, false)}<div class="bub"><b style="color:${col}">${esc(me ? 'You' : m.name)}</b>${esc(m.text)}</div></div>`;
+  }).join('') : '<p class="chat-empty">No messages yet.<br>Say hi, or tap a quick message below.</p>';
   if (atBottom || fresh.some(m => m.pid === myPid)) el.scrollTop = el.scrollHeight;
   const chatOpen = !$('#chat').classList.contains('hidden');
   for (const m of fresh) {
     if (m.pid === myPid) continue;
     if (!chatOpen) { unread++; bubble(m); }
-    beep(1200, .05, 'sine', .08);
+    SFX.chat();
   }
   updateBadges();
 }
 let bubbleT;
 function bubble(m) {
   const b = $('#chatBubble');
-  b.innerHTML = `<b style="color:${colorOfPid(m.pid)}">${esc(m.name)}:</b> ${esc(m.text)}`;
+  const col = colorOfPid(m.pid);
+  b.innerHTML = `${avatarHTML(m.name, col, false)}<span><b style="color:${col}">${esc(m.name)}:</b> ${esc(m.text)}</span>`;
   b.classList.add('show'); clearTimeout(bubbleT); bubbleT = setTimeout(() => b.classList.remove('show'), 3500);
 }
 $('#chatBubble').onclick = openChat;
