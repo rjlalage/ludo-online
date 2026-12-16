@@ -3,7 +3,7 @@
 // It is the ONLY place dice are rolled.
 import { fairDie, newGame, legalMoves, applyRoll, applyMove, botChoose } from './engine.js';
 
-export const STEP_MS = 140;
+export const STEP_MS = 190; // token hop time per square (client animation + server waits for it)
 export const TURN_MS = 60000; // 1 minute per turn, then dice rolls and the move is made automatically
 
 // io = { emit(room), direct(pid, msg), setTimer(atMs or 0), now() }

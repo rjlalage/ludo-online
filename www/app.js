@@ -188,7 +188,7 @@ function onState(st) {
     anim = { lm: g.lastMove, t0: performance.now() };
   }
   let rolledNow = false;
-  if ((g.rollNo || 0) > shownRoll) { shownRoll = g.rollNo; rolledNow = true; }
+  if ((g.rollNo || 0) > shownRoll) { shownRoll = g.rollNo; rolledNow = true; lastRollAt = Date.now(); setTimeout(() => room && room.game && renderPanels(false), 1900); }
   deadlineLocal = st.turnMsLeft ? Date.now() + st.turnMsLeft : 0; totalLocal = st.turnMsTotal || 0;
   renderPanels(rolledNow);
   renderLog();
@@ -255,12 +255,12 @@ function setDie(die, v, spin) {
   cube.style.setProperty('--rx', x + 'deg'); cube.style.setProperty('--ry', y + 'deg');
 }
 function rollDie(die, v) {
-  die.classList.remove('wait', 'rolling'); void die.offsetWidth;
+  die.classList.remove('wait', 'rolling', 'blank'); void die.offsetWidth;
   die.classList.add('rolling');
   setDie(die, v, true);
   SFX.rattle();
   clearTimeout(die._t);
-  die._t = setTimeout(() => { die.classList.remove('rolling'); SFX.land(v); if (v === 6) vib(30); }, 600);
+  die._t = setTimeout(() => { die.classList.remove('rolling'); SFX.land(v); if (v === 6) vib(30); showRollPop(); }, 600);
 }
 
 // ---------- player panels (built once per seat, then updated in place) ----------
@@ -274,6 +274,25 @@ function buildPanel(el, s, ci) {
   el._die = el.querySelector('.die'); el._pn = el.querySelector('.pn'); el._st = el.querySelector('.st');
   el._pips = [...el.querySelectorAll('.pips i')];
   setDie(el._die, 6, false);
+}
+
+// ---------- big roll result shown on the board ----------
+let lastRollAt = 0, popT;
+function showRollPop() {
+  if (!room || !room.game) return;
+  const g = room.game, s = g.seats[g.rollSeat];
+  if (!s) return;
+  let pop = $('#rollPop');
+  if (!pop) { pop = document.createElement('div'); pop.id = 'rollPop'; $('#boardWrap').appendChild(pop); }
+  const me = (S && S.role === 'local') ? false : s.pid === myPid;
+  const last = g.log[g.log.length - 1] || '';
+  const sub = g.lastRollSkipped ? (/three 6s/.test(last) ? 'Three 6s — turn lost!' : 'No move possible') : (g.dice === 6 ? 'Six! Roll again after moving' : '');
+  pop.style.setProperty('--pc', hexOf(s.color));
+  pop.innerHTML = `<div class="rp-who">${me ? 'You' : esc(s.name)} rolled</div>
+    <div class="rp-row"><div class="rp-face">${faceHTML(g.dice)}</div><div class="rp-num">${g.dice}</div></div>
+    ${sub ? `<div class="rp-sub">${sub}</div>` : ''}`;
+  pop.classList.remove('show'); void pop.offsetWidth; pop.classList.add('show');
+  clearTimeout(popT); popT = setTimeout(() => pop.classList.remove('show'), g.lastRollSkipped ? 1700 : 1150);
 }
 
 function renderPanels(rolledNow) {
@@ -298,12 +317,15 @@ function renderPanels(rolledNow) {
 
     const die = el._die;
     const mine = turn && isMyTurn() && !g.rolled;
-    die.classList.toggle('shown', g.rollSeat === si);
+    // Only ONE die is on screen: the player whose turn it is (or who just rolled, for a moment).
+    // Before they roll it is blank (no dots), so an old number is never mistaken for a new one.
+    const justRolled = g.rollSeat === si && Date.now() - lastRollAt < 1800;
+    const freshTurn = turn && !g.rolled && !justRolled;
+    die.classList.toggle('shown', turn || justRolled);
+    die.classList.toggle('blank', freshTurn);
+    if (freshTurn && !die.classList.contains('rolling') && die.dataset.v !== '1') setDie(die, 1, false); // show the '?' face
     if (rolledNow && g.rollSeat === si) rollDie(die, g.dice);
-    else if (!die.classList.contains('rolling')) {
-      // the roller's die shows the number; other dice keep their last face, dimmed
-      if (g.rollSeat === si && g.dice && +die.dataset.v !== g.dice) setDie(die, g.dice, false);
-    }
+    else if (!die.classList.contains('rolling') && g.rollSeat === si && g.dice && +die.dataset.v !== g.dice) setDie(die, g.dice, false);
     if (!mine) die.classList.remove('wait');
     die.classList.toggle('mine', mine);
     let hint = die.querySelector('.tap-hint');
@@ -551,53 +573,53 @@ function drawBoardBase() {
 
 // ---------- pawn sprites (drawn once per size) ----------
 let sprites = null;
-const SPR_W = 1.0, SPR_H = 1.3, SPR_AY = 0.9; // in cell units; anchor (0.5, 0.9) sits on the cell centre
+const SPR_W = 1.0, SPR_H = 1.42, SPR_AY = 1.12; // cell units; the pin's tip (0.5, 1.12) sits on the cell centre
+// Classic Ludo "pin" token: white teardrop pin with a glossy coloured ball, standing on a coloured ground ring
 function makeSprite(ci) {
-  const P = pal(ci), u = CS * 1.15;
+  const P = pal(ci), u = CS * 1.12;
   const cnv = document.createElement('canvas');
   cnv.width = Math.ceil(SPR_W * u * DPR); cnv.height = Math.ceil(SPR_H * u * DPR);
   const c = cnv.getContext('2d'); c.scale(DPR, DPR);
   const X = v => v * u;
-  // ground shadow
-  let g = c.createRadialGradient(X(.5), X(1.16), 0, X(.5), X(1.16), X(.4));
-  g.addColorStop(0, '#000000a0'); g.addColorStop(1, '#0000');
-  c.save(); c.translate(X(.5), X(1.16)); c.scale(1, .32); c.beginPath(); c.arc(0, 0, X(.42), 0, 7); c.restore(); c.fillStyle = g; c.fill();
-  const silhouette = () => {
+  const cx = X(.5), hy = X(.4), R = X(.34), tipY = X(1.1);
+  // ground ring the pin stands on (token's colour)
+  c.save(); c.translate(cx, X(1.12)); c.scale(1, .42);
+  c.beginPath(); c.arc(0, 0, X(.3), 0, 7); c.fillStyle = '#00000055'; c.fill();
+  c.beginPath(); c.arc(0, 0, X(.27), 0, 7); c.lineWidth = X(.09); c.strokeStyle = P.lo; c.stroke();
+  c.beginPath(); c.arc(0, 0, X(.27), Math.PI * 1.05, Math.PI * 1.95); c.lineWidth = X(.04); c.strokeStyle = P.hi; c.stroke();
+  c.restore();
+  // pin body: circle on top tapering to a point at the bottom
+  const a = Math.asin(R / (tipY - hy)); // tangent angle
+  const pin = () => {
     c.beginPath();
-    c.moveTo(X(.17), X(1.04));
-    c.bezierCurveTo(X(.17), X(.86), X(.36), X(.78), X(.4), X(.56));
-    c.arc(X(.5), X(.36), X(.215), Math.PI * 0.68, Math.PI * 2.32);
-    c.bezierCurveTo(X(.64), X(.78), X(.83), X(.86), X(.83), X(1.04));
-    c.ellipse(X(.5), X(1.04), X(.33), X(.11), 0, 0, Math.PI);
+    c.moveTo(cx, tipY);
+    c.arc(cx, hy, R, Math.PI / 2 + a, Math.PI / 2 - a + Math.PI * 2, false);
     c.closePath();
   };
-  // white outline for contrast on any square
-  silhouette(); c.lineJoin = 'round'; c.lineWidth = X(.1); c.strokeStyle = '#fff'; c.stroke();
-  c.lineWidth = X(.035); c.strokeStyle = P.lo; c.stroke();
-  // body
-  silhouette();
-  g = c.createLinearGradient(X(.15), 0, X(.85), 0);
-  g.addColorStop(0, P.hi); g.addColorStop(0.42, P.base); g.addColorStop(1, P.lo);
+  // soft shadow
+  c.save(); c.shadowColor = '#0008'; c.shadowBlur = X(.08); c.shadowOffsetY = X(.04);
+  pin(); c.fillStyle = '#fff'; c.fill(); c.restore();
+  // white shell with slight grey shading for depth
+  pin();
+  let g = c.createLinearGradient(X(.15), 0, X(.85), 0);
+  g.addColorStop(0, '#ffffff'); g.addColorStop(.6, '#f1f1f6'); g.addColorStop(1, '#c9c9d6');
   c.fillStyle = g; c.fill();
-  // base rim
-  c.beginPath(); c.ellipse(X(.5), X(1.0), X(.31), X(.085), 0, 0, 7);
-  g = c.createLinearGradient(0, X(.92), 0, X(1.08)); g.addColorStop(0, '#ffffff55'); g.addColorStop(1, '#00000033'); c.fillStyle = g; c.fill();
-  // collar
-  c.beginPath(); c.ellipse(X(.5), X(.6), X(.15), X(.05), 0, 0, 7); c.fillStyle = P.lo + 'aa'; c.fill();
-  // head
-  g = c.createRadialGradient(X(.42), X(.27), X(.02), X(.5), X(.36), X(.24));
-  g.addColorStop(0, '#ffffff'); g.addColorStop(0.18, P.hi); g.addColorStop(0.65, P.base); g.addColorStop(1, P.lo);
-  c.beginPath(); c.arc(X(.5), X(.36), X(.205), 0, 7); c.fillStyle = g; c.fill();
-  // body sheen
-  c.beginPath(); c.ellipse(X(.36), X(.86), X(.05), X(.13), 0.35, 0, 7); c.fillStyle = '#ffffff50'; c.fill();
+  c.lineWidth = X(.035); c.strokeStyle = '#00000059'; c.stroke();
+  // coloured glossy ball inside the head
+  g = c.createRadialGradient(cx - X(.08), hy - X(.08), X(.02), cx, hy, X(.24));
+  g.addColorStop(0, P.hi); g.addColorStop(.55, P.base); g.addColorStop(1, P.lo);
+  c.beginPath(); c.arc(cx, hy, X(.235), 0, 7); c.fillStyle = g; c.fill();
+  c.lineWidth = X(.025); c.strokeStyle = '#0000004d'; c.stroke();
+  // shine
+  c.beginPath(); c.ellipse(cx - X(.08), hy - X(.1), X(.075), X(.045), -0.6, 0, 7); c.fillStyle = '#ffffffd0'; c.fill();
   cnv.u = u;
   return cnv;
 }
 function drawPawn(ci, x, y, scale = 1, lift = 0) {
   if (!sprites) sprites = [0, 1, 2, 3].map(makeSprite);
   const s = sprites[ci], u = s.u * scale;
-  if (lift > 0) { // shadow stays on the ground while the pawn hops
-    ctx.save(); ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.ellipse(x, y + u * 0.2, u * 0.3, u * 0.1, 0, 0, 7); ctx.fillStyle = '#000'; ctx.fill(); ctx.restore();
+  if (lift > 0) { // shadow stays on the ground while the pin hops
+    ctx.save(); ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.ellipse(x, y, u * 0.28, u * 0.11, 0, 0, 7); ctx.fillStyle = '#000'; ctx.fill(); ctx.restore();
   }
   ctx.drawImage(s, x - u * 0.5, y - u * SPR_AY - lift, u * SPR_W, u * SPR_H);
 }
@@ -644,7 +666,7 @@ function displayTokens(now) {
       const pA = lm.from < 0 ? -1 : lm.from + k, pB = lm.from < 0 ? 0 : lm.from + k + 1;
       const [ax, ay] = posOf(color, pA, lm.token), [bx, by] = posOf(color, pB, lm.token);
       const e = ease(f);
-      fly[lm.seat + ':' + lm.token] = { x: ax + (bx - ax) * e, y: ay + (by - ay) * e, lift: Math.sin(Math.PI * f) * CS * (lm.from < 0 ? 0.9 : 0.45), s: 1 + Math.sin(Math.PI * f) * 0.08 };
+      fly[lm.seat + ':' + lm.token] = { x: ax + (bx - ax) * e, y: ay + (by - ay) * e, lift: Math.sin(Math.PI * f) * CS * (lm.from < 0 ? 1.1 : 0.6), s: 1 + Math.sin(Math.PI * f) * 0.12 };
       lm.captured.forEach(cp => disp[cp.seat][cp.token] = cp.from);
       if (k !== anim.lastK) { if (anim.lastK !== undefined) SFX.step(k); anim.lastK = k; }
     } else {
@@ -698,9 +720,8 @@ function draw(now) {
     const grp = groups[it.key];
     if (grp.length > 1) {
       const k = grp.indexOf(items.indexOf(it)), n = grp.length;
-      const ang = (k / n) * Math.PI * 2 - Math.PI / 4;
-      const spread = it.p >= HOME ? CS * 0.26 : CS * 0.2;
-      it.x += Math.cos(ang) * spread; it.y += Math.sin(ang) * spread; it.s = n > 2 ? 0.6 : 0.74;
+      const spread = CS * (n > 2 ? 0.26 : 0.22);
+      it.x += (k - (n - 1) / 2) * spread * (it.p >= HOME ? 1.2 : 1); it.s = n > 2 ? 0.66 : 0.8;
     }
     if (it.p >= HOME) it.s *= 0.85;
     it.movable = it.si === g.turn && myMoves.includes(it.ti);
@@ -715,11 +736,11 @@ function draw(now) {
     ctx.beginPath(); ctx.ellipse(it.x, gy, rx, ry, 0, 0, 7); ctx.lineWidth = Math.max(3, CS * 0.13); ctx.strokeStyle = '#fff'; ctx.stroke();
     ctx.beginPath(); ctx.ellipse(it.x, gy, rx, ry, 0, 0, 7); ctx.lineWidth = Math.max(1.5, CS * 0.06); ctx.strokeStyle = '#ffb21c'; ctx.stroke();
     ctx.restore();
-    hitTargets.push({ x: it.x, y: it.y - CS * 0.2, r: Math.max(CS * 0.85, 18), ti: it.ti });
+    hitTargets.push({ x: it.x, y: it.y - CS * 0.45 * it.s, r: Math.max(CS * 0.9, 20), ti: it.ti });
   }
   for (const it of ord) drawPawn(it.color, it.x, it.y, it.s, it.lift + (it.movable ? pulse * CS * 0.08 : 0));
   for (const it of ord) if (it.movable) { // bouncing pointer above movable tokens
-    const ty = it.y - CS * (1.08 * Math.max(it.s, 0.8) + 0.05) - pulse * CS * 0.16;
+    const ty = it.y - CS * (1.3 * Math.max(it.s, 0.8) + 0.05) - pulse * CS * 0.16;
     const w = CS * 0.3;
     const ty2 = Math.max(ty, w * 1.05 + 3);
     ctx.beginPath(); ctx.moveTo(it.x - w, ty2 - w * 1.05); ctx.lineTo(it.x + w, ty2 - w * 1.05); ctx.lineTo(it.x, ty2); ctx.closePath();
