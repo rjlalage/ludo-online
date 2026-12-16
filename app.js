@@ -13,7 +13,31 @@ const PAL = {
   blue: { base: '#2f6fe4', hi: '#86b2ff', lo: '#173d94', tint: '#dbe7ff' },
   red: { base: '#e8453c', hi: '#ff9b8f', lo: '#931d16', tint: '#ffdcd6' },
 };
-const pal = ci => PAL[COLORS[ci]] || PAL.green;
+// Each phone shows its own player at the bottom-left in the colour they chose.
+// viewCol[q] = colour name used to DRAW logical quadrant q; viewK = clockwise quarter-turns of the board.
+const CYC = ['red', 'green', 'yellow', 'blue']; // clockwise from bottom-left on the standard board
+let favColor = localStorage.getItem('ludo_color');
+if (!CYC.includes(favColor)) favColor = 'red';
+let viewCol = COLORS.slice(), viewK = 0, viewKey = '';
+const pal = ci => PAL[viewCol[ci]] || PAL.green;
+function computeView(myQ) {
+  if (myQ == null || myQ < 0) { viewK = 0; viewCol = COLORS.slice(); }
+  else {
+    viewK = (3 - myQ + 4) % 4;
+    const start = CYC.indexOf(favColor);
+    viewCol = [0, 1, 2, 3].map(q => { const steps = ((q + viewK) % 4 - 3 + 4) % 4; return CYC[(start + steps) % 4]; });
+  }
+  const key = viewK + viewCol.join();
+  if (key !== viewKey) { viewKey = key; boardCache = null; sprites = null; lastDrawKey = ''; document.querySelectorAll('.panel').forEach(el => el.dataset.key = ''); }
+}
+// colour for the i-th player in the lobby (you = your colour, others get the rest)
+function lobbyHex(players, i) {
+  const meIdx = players.findIndex(p => p.pid === myPid);
+  const start = CYC.indexOf(favColor);
+  if (meIdx < 0) return PAL[CYC[i % 4]].base;
+  const others = players.map((p, j) => j).filter(j => j !== meIdx);
+  return PAL[CYC[(start + (i === meIdx ? 0 : others.indexOf(i) + 1)) % 4]].base;
+}
 const hexOf = ci => pal(ci).base;
 
 // ---------- identity ----------
@@ -44,8 +68,13 @@ function avatarHTML(name, color, bot, cls = '') {
 }
 // live avatar preview on the home screen
 const meAv = $('#meAvatar');
-const updMe = () => { meAv.textContent = initials($('#nameInput').value || '?'); };
-$('#nameInput').addEventListener('input', updMe); updMe();
+const updMe = () => { meAv.textContent = initials($('#nameInput').value || '?'); meAv.style.setProperty('--pc', PAL[favColor].base); };
+function renderColorPick() {
+  const box = $('#colorPick'); if (!box) return;
+  box.innerHTML = CYC.map(c => `<button class="cswatch ${c === favColor ? 'on' : ''}" data-c="${c}" style="--pc:${PAL[c].base}" aria-label="${c}"></button>`).join('');
+  box.querySelectorAll('.cswatch').forEach(b => b.onclick = () => { favColor = b.dataset.c; localStorage.setItem('ludo_color', favColor); renderColorPick(); updMe(); if (room) { viewKey = ''; if (room.game) updateView(room.game); if (room.phase === 'lobby') renderLobby(); } });
+}
+$('#nameInput').addEventListener('input', updMe); updMe(); renderColorPick();
 
 // ---------- sound (WebAudio synth, nothing downloaded) ----------
 let actx, noiseBuf, master;
@@ -179,6 +208,7 @@ function onState(st) {
   renderChat(first);
   if (st.phase === 'lobby') { renderLobby(); show('lobby'); return; }
   const g = st.game;
+  updateView(g);
   if (first || !$('#game').classList.contains('active')) {
     shownMove = g.lastMove ? g.lastMove.n : 0; shownRoll = g.rollNo || 0; anim = null;
     show('game');
@@ -205,6 +235,11 @@ function onState(st) {
   if (st.phase === 'over') setTimeout(showResults, 1200);
 }
 
+function updateView(g) {
+  let mine = g.seats.find(s => s.pid === myPid);
+  if (!mine && S && S.role === 'local') { const humans = g.seats.filter(s => !s.bot); if (humans.length === 1) mine = humans[0]; }
+  computeView(mine ? mine.color : null);
+}
 function isMyTurn() {
   if (!room || !room.game || room.phase !== 'playing') return false;
   const s = room.game.seats[room.game.turn];
@@ -219,7 +254,7 @@ function renderLobby() {
   const isHost = room.hostPid === myPid;
   const order = LOBBY_ORDER(room.players.length);
   $('#playerList').innerHTML = room.players.map((p, i) => {
-    const col = hexOf(order[i] ?? 0);
+    const col = lobbyHex(room.players, i);
     const tags = [];
     if (p.pid === myPid) tags.push('<span class="tagpill">You</span>');
     if (p.pid === room.hostPid) tags.push('<span class="tagpill host">Host</span>');
@@ -242,24 +277,21 @@ function renderLobby() {
 // ---------- 3D die ----------
 const PIPS = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
 const faceHTML = v => `<div class="f f${v}">${Array.from({ length: 9 }, (_, i) => `<i class="${PIPS[v].includes(i) ? 'on' : ''}"></i>`).join('')}</div>`;
-const CUBE_HTML = `<div class="tilt"><div class="cube">${[1, 2, 3, 4, 5, 6].map(faceHTML).join('')}</div></div>`;
-const FACE_ROT = { 1: [0, 0], 2: [90, 0], 3: [0, -90], 4: [0, 90], 5: [-90, 0], 6: [0, 180] };
-function setDie(die, v, spin) {
-  const cube = die.querySelector('.cube');
-  const cur = die._rot || { x: 0, y: 0 };
-  const [fx, fy] = FACE_ROT[v || 6];
-  // pick the equivalent angle near (or, when spinning, well past) the current one
-  const near = (c, f, extra) => f + 360 * Math.ceil((c + extra - f) / 360 - (extra ? 0 : 0.5));
-  const x = near(cur.x, fx, spin ? 720 : 0), y = near(cur.y, fy, spin ? 360 : 0);
-  die._rot = { x, y }; die.dataset.v = v;
-  cube.style.setProperty('--rx', x + 'deg'); cube.style.setProperty('--ry', y + 'deg');
+const CUBE_HTML = `<div class="f fx"></div>`; // flat die: one face only
+function setDie(die, v) {
+  const f = die.querySelector('.fx');
+  f.className = 'f fx' + (v ? ' f' + v : ' f0');
+  f.innerHTML = Array.from({ length: 9 }, (_, i) => `<i class="${v && PIPS[v].includes(i) ? 'on' : ''}"></i>`).join('');
+  die.dataset.v = v || 0;
 }
 function rollDie(die, v) {
   die.classList.remove('wait', 'rolling', 'blank'); void die.offsetWidth;
   die.classList.add('rolling');
-  setDie(die, v, true);
   SFX.rattle();
-  clearTimeout(die._t);
+  clearTimeout(die._t); clearInterval(die._iv);
+  let k = 0; // quick flicker of random faces while it tumbles, then the real number
+  die._iv = setInterval(() => setDie(die, 1 + ((k++ * 5 + 2) % 6)), 70);
+  setTimeout(() => { clearInterval(die._iv); setDie(die, v); }, 520);
   die._t = setTimeout(() => { die.classList.remove('rolling'); SFX.land(v); if (v === 6) vib(30); showRollPop(); }, 600);
 }
 
@@ -273,7 +305,7 @@ function buildPanel(el, s, ci) {
     <div class="die">${CUBE_HTML}</div>`;
   el._die = el.querySelector('.die'); el._pn = el.querySelector('.pn'); el._st = el.querySelector('.st');
   el._pips = [...el.querySelectorAll('.pips i')];
-  setDie(el._die, 6, false);
+  setDie(el._die, 0);
 }
 
 // ---------- big roll result shown on the board ----------
@@ -298,7 +330,7 @@ function showRollPop() {
 function renderPanels(rolledNow) {
   const g = room.game;
   $$('.panel').forEach(el => {
-    const ci = +el.dataset.color;
+    const ci = (+el.dataset.color - viewK + 4) % 4; // which board corner is shown in this screen corner
     const si = g.seats.findIndex(s => s.color === ci);
     if (si < 0) { el.className = 'panel empty'; el.innerHTML = ''; el.dataset.key = ''; return; }
     const s = g.seats[si];
@@ -319,13 +351,14 @@ function renderPanels(rolledNow) {
     const mine = turn && isMyTurn() && !g.rolled;
     // Only ONE die is on screen: the player whose turn it is (or who just rolled, for a moment).
     // Before they roll it is blank (no dots), so an old number is never mistaken for a new one.
-    const justRolled = g.rollSeat === si && Date.now() - lastRollAt < 1800;
+    // keep the number visible for a moment only when the roll could not be used (no move / turn lost)
+    const justRolled = g.rollSeat === si && g.lastRollSkipped && Date.now() - lastRollAt < 1800;
     const freshTurn = turn && !g.rolled && !justRolled;
     die.classList.toggle('shown', turn || justRolled);
     die.classList.toggle('blank', freshTurn);
-    if (freshTurn && !die.classList.contains('rolling') && die.dataset.v !== '1') setDie(die, 1, false); // show the '?' face
+    if (freshTurn && !die.classList.contains('rolling') && die.dataset.v !== '0') setDie(die, 0); // blank until rolled
     if (rolledNow && g.rollSeat === si) rollDie(die, g.dice);
-    else if (!die.classList.contains('rolling') && g.rollSeat === si && g.dice && +die.dataset.v !== g.dice) setDie(die, g.dice, false);
+    else if (!die.classList.contains('rolling') && g.rollSeat === si && g.dice && +die.dataset.v !== g.dice) setDie(die, g.dice);
     if (!mine) die.classList.remove('wait');
     die.classList.toggle('mine', mine);
     let hint = die.querySelector('.tap-hint');
@@ -648,7 +681,8 @@ function drawFx(now) {
 }
 
 // ---------- token animation ----------
-const posOf = (color, p, ti) => { const [r, c] = tokenCell(color, p, ti); return [c * CS, r * CS]; };
+function rot(x, y) { for (let k = 0; k < viewK; k++) [x, y] = [SIZE - y, x]; return [x, y]; }
+const posOf = (color, p, ti) => { const [r, c] = tokenCell(color, p, ti); return rot(c * CS, r * CS); };
 const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 const FLY_MS = 480;
 function displayTokens(now) {
@@ -701,7 +735,7 @@ function draw(now) {
   lastDrawKey = key;
   if (!boardCache) drawBoardBase();
   ctx.clearRect(0, 0, SIZE, SIZE);
-  ctx.drawImage(boardCache, 0, 0, SIZE, SIZE);
+  ctx.save(); ctx.translate(SIZE / 2, SIZE / 2); ctx.rotate(viewK * Math.PI / 2); ctx.drawImage(boardCache, -SIZE / 2, -SIZE / 2, SIZE, SIZE); ctx.restore();
 
   const { disp, fly } = displayTokens(now);
   const groups = {};
@@ -715,7 +749,7 @@ function draw(now) {
   }));
   hitTargets = [];
   for (const it of items) {
-    it.x = it.c * CS; it.y = it.r * CS; it.s = 1; it.lift = 0;
+    [it.x, it.y] = rot(it.c * CS, it.r * CS); it.s = 1; it.lift = 0;
     if (it.f) { it.x = it.f.x; it.y = it.f.y; it.s = it.f.s; it.lift = it.f.lift; continue; }
     const grp = groups[it.key];
     if (grp.length > 1) {
@@ -834,7 +868,7 @@ $('#chatClose').onclick = () => $('#chat').classList.add('hidden');
 function updateBadges() { $$('.chatBtn .badge').forEach(b => { b.textContent = unread; b.classList.toggle('hidden', !unread); }); }
 function colorOfPid(pid) {
   if (room && room.game) { const s = room.game.seats.find(s => s.pid === pid); if (s) return hexOf(s.color); }
-  if (room) { const i = room.players.findIndex(p => p.pid === pid); const order = LOBBY_ORDER(room.players.length); if (i >= 0) return hexOf(order[i] ?? 0); }
+  if (room) { const i = room.players.findIndex(p => p.pid === pid); if (i >= 0) return lobbyHex(room.players, i); }
   return '#8a7fc0';
 }
 function renderChat(first) {
