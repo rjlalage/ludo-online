@@ -1,11 +1,10 @@
-import { COLORS, COLOR_HEX, TRACK, HOME_COL, SAFE, START, HOME, tokenCell, fairDie, newGame, legalMoves, applyRoll, applyMove, botChoose } from './engine.js';
-import { connectHost, connectClient } from './net.js';
+import { COLORS, COLOR_HEX, TRACK, HOME_COL, START, HOME, tokenCell, legalMoves } from './engine.js';
+import { HostCore, STEP_MS } from './hostcore.js';
+import { connectRoom, makeCode } from './net.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const WEB_URL = 'https://rjlalage.github.io/ludo-online/';
-const STEP_MS = 140;
-const TURN_MS = +(new URLSearchParams(location.search).get('turnms')) || 60000; // 1 minute per turn, then the dice rolls automatically
 
 // ---------- identity ----------
 let myPid = localStorage.getItem('ludo_pid');
@@ -38,243 +37,65 @@ function beep(f = 440, d = 0.06, type = 'sine', v = 0.15) {
 }
 
 // =====================================================================
-// HOST: the referee. Runs on the room creator's phone (or locally offline).
-// =====================================================================
-class Host {
-  constructor(mode, emit) {
-    this.mode = mode; // 'online' | 'local'
-    this.emit = emit;
-    this.room = { code: '', mode, phase: 'lobby', players: [], game: null, seq: 0, hostPid: myPid };
-    this.timer = null; this.deadline = 0; this.animUntil = 0;
-    this.lastSeen = {}; this.lastChat = {};
-    if (mode === 'online') this.presence = setInterval(() => this.checkPresence(), 5000);
-  }
-  checkPresence() {
-    let changed = false;
-    for (const p of this.room.players) {
-      if (p.bot || p.pid === myPid) continue;
-      const on = Date.now() - (this.lastSeen[p.pid] || 0) < 75000;
-      if (p.online !== on) {
-        p.online = on; changed = true;
-        const si = this.seatOf(p.pid); if (si >= 0) this.room.game.seats[si].online = on;
-      }
-    }
-    if (changed) this.publish(false);
-  }
-  seatOf(pid) { return this.room.game ? this.room.game.seats.findIndex(s => s.pid === pid) : -1; }
-  handle(a) {
-    const r = this.room, g = r.game;
-    if (a.pid) this.lastSeen[a.pid] = Date.now();
-    switch (a.type) {
-      case 'ping': {
-        const p = r.players.find(p => p.pid === a.pid);
-        if (p && !p.online) { p.online = true; this.publish(false); }
-        return;
-      }
-      case 'join': {
-        let p = r.players.find(p => p.pid === a.pid);
-        if (p) { p.online = true; if (r.phase === 'lobby' && a.name) p.name = a.name; }
-        else {
-          if (r.phase !== 'lobby') return this.direct(a.pid, { type: 'reject', reason: 'Game already started' });
-          if (r.players.length >= 4) return this.direct(a.pid, { type: 'reject', reason: 'Room is full (4 players)' });
-          r.players.push({ pid: a.pid, name: (a.name || 'Player').slice(0, 14), bot: false, online: true });
-        }
-        if (g) { const si = this.seatOf(a.pid); if (si >= 0) g.seats[si].online = true; }
-        return this.publish(false);
-      }
-      case 'leave': {
-        const i = r.players.findIndex(p => p.pid === a.pid);
-        if (i < 0) return;
-        if (r.phase === 'lobby') r.players.splice(i, 1); else r.players[i].online = false;
-        if (g) { const si = this.seatOf(a.pid); if (si >= 0) g.seats[si].online = false; }
-        return this.publish(false);
-      }
-      case 'addBot': {
-        if (a.pid !== r.hostPid || r.phase !== 'lobby' || r.players.length >= 4) return;
-        const n = r.players.filter(p => p.bot).length + 1;
-        r.players.push({ pid: 'bot' + Date.now() + n, name: 'Computer ' + n, bot: true, online: true });
-        return this.publish(false);
-      }
-      case 'kick': {
-        if (a.pid !== r.hostPid || r.phase !== 'lobby') return;
-        const i = r.players.findIndex(p => p.pid === a.target);
-        if (i > 0) { const [p] = r.players.splice(i, 1); this.direct(p.pid, { type: 'reject', reason: 'Removed by host' }); }
-        return this.publish(false);
-      }
-      case 'start': {
-        if (a.pid !== r.hostPid || r.phase !== 'lobby' || r.players.length < 2) return;
-        r.game = newGame(r.players.map(p => ({ pid: p.pid, name: p.name, bot: p.bot, online: p.online })));
-        r.phase = 'playing';
-        return this.publish(true);
-      }
-      case 'again': {
-        if (a.pid !== r.hostPid) return;
-        r.phase = 'lobby'; r.game = null;
-        r.players = r.players.filter(p => p.bot || p.online || p.pid === myPid);
-        return this.publish(false);
-      }
-      case 'chat': {
-        const p = r.players.find(p => p.pid === a.pid) || (this.mode === 'local' ? r.players[0] : null);
-        if (!p) return;
-        const text = String(a.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-        if (!text) return;
-        const now = Date.now();
-        if (now - (this.lastChat[a.pid] || 0) < 700) return; // anti-spam
-        this.lastChat[a.pid] = now;
-        r.chat = r.chat || []; r.chatNo = (r.chatNo || 0) + 1;
-        r.chat.push({ n: r.chatNo, pid: a.pid, name: p.name, text, t: now });
-        if (r.chat.length > 50) r.chat.shift();
-        return this.publish(false);
-      }
-      case 'roll': {
-        if (!g || r.phase !== 'playing' || g.rolled) return;
-        if (!this.canAct(a.pid)) return;
-        if (Date.now() < this.animUntil - 50) { // previous move still animating: roll right after it
-          clearTimeout(this.pendingRoll);
-          this.pendingRoll = setTimeout(() => this.handle(a), this.animUntil - Date.now() + 20);
-          return;
-        }
-        if (a.auto) g.log.push(`⏰ ${g.seats[g.turn].name}'s time ran out — auto dice`);
-        applyRoll(g, fairDie());
-        if (a.auto) this.autoRollNo = g.rollNo;
-        this.animUntil = Date.now() + 650;
-        return this.publish(true);
-      }
-      case 'move': {
-        if (!g || r.phase !== 'playing' || !g.rolled) return;
-        if (!this.canAct(a.pid)) return;
-        if (!legalMoves(g).includes(a.token)) return;
-        applyMove(g, a.token);
-        const lm = g.lastMove;
-        const steps = lm.from < 0 ? 1 : lm.to - lm.from;
-        this.animUntil = Date.now() + steps * STEP_MS + (lm.captured.length ? 450 : 150);
-        if (g.phase === 'over') r.phase = 'over';
-        return this.publish(true);
-      }
-    }
-  }
-  canAct(pid) {
-    const s = this.room.game.seats[this.room.game.turn];
-    if (pid === '__host__') return true;
-    if (this.mode === 'local') return !s.bot;
-    return s.pid === pid;
-  }
-  direct(pid, msg) { if (this.net) this.net.direct(pid, msg); }
-  publish(newTurnState) {
-    const r = this.room;
-    r.seq++;
-    if (newTurnState) this.schedule();
-    r.turnMsLeft = this.deadline ? Math.max(0, this.deadline - Date.now()) : 0;
-    r.turnMsTotal = this.turnTotal || 0;
-    if (this.mode === 'online') {
-      try { localStorage.setItem('ludo_host', JSON.stringify({ t: Date.now(), room: r })); } catch { /* full */ }
-    }
-    this.emit(JSON.parse(JSON.stringify(r)));
-  }
-  schedule() {
-    clearTimeout(this.timer); this.deadline = 0; this.turnTotal = 0;
-    const r = this.room, g = r.game;
-    if (!g || r.phase !== 'playing') return;
-    const seat = g.seats[g.turn];
-    const wait = Math.max(0, this.animUntil - Date.now());
-    const act = () => {
-      if (!g.rolled) this.handle({ type: 'roll', pid: '__host__' });
-      else this.handle({ type: 'move', pid: '__host__', token: botChoose(g) });
-    };
-    if (seat.bot) { this.timer = setTimeout(act, wait + (g.rolled ? 450 : 700)); return; }
-    const moves = g.rolled ? legalMoves(g) : [];
-    const uniqueSpots = new Set(moves.map(ti => seat.tokens[ti]));
-    if (g.rolled && uniqueSpots.size === 1) { // only one real choice → move it automatically
-      this.timer = setTimeout(() => this.handle({ type: 'move', pid: '__host__', token: moves[0] }), wait + 450);
-      return;
-    }
-    if (g.rolled && this.autoRollNo === g.rollNo) { // timed out on the dice → finish the move too
-      this.timer = setTimeout(() => this.handle({ type: 'move', pid: '__host__', token: botChoose(g) }), wait + 900);
-      return;
-    }
-    if (this.mode === 'online') {
-      this.turnTotal = TURN_MS; // everyone always gets the full minute (even if their app is in the background)
-      this.deadline = Date.now() + wait + this.turnTotal;
-      this.timer = setTimeout(() => {
-        if (!g.rolled) this.handle({ type: 'roll', pid: '__host__', auto: true });
-        else { g.log.push(`⏰ ${seat.name}'s time ran out — auto move`); this.handle({ type: 'move', pid: '__host__', token: botChoose(g) }); }
-      }, wait + this.turnTotal);
-    }
-  }
-}
-
-// =====================================================================
 // SESSION (what this device is doing)
+//  online: the Cloudflare server is the referee (rolls dice, runs timers)
+//  local:  offline game on this phone — the referee runs here
 // =====================================================================
-let S = null; // { role:'host'|'client'|'local', host?, net?, room }
+let S = null; // { role:'online'|'local', net?, host?, code }
 let room = null;
-let lastHb = 0, hbGone = false;
 
-async function startHost(resume) {
-  show('lobby'); $('#roomCode').textContent = '·····'; $('#lobbyStatus').textContent = 'Connecting to game server…';
-  const host = new Host('online', st => onState(st));
-  S = { role: 'host', host };
-  if (resume) { host.room = resume; host.lastSeen = {}; }
-  else host.room.players.push({ pid: myPid, name: myName(), bot: false, online: true });
-  try {
-    host.net = await connectHost(resume ? resume.code : null, a => host.handle(a), st => setNetStatus(st));
-  } catch (e) {
-    $('#lobbyStatus').textContent = 'Could not reach any game server. Check internet and try again.';
-    return;
-  }
-  host.room.code = host.net.code;
-  host.emit = st => { onState(st); host.net.publishState(st); };
-  $('#lobbyStatus').textContent = '';
-  if (resume) host.schedule();
-  host.publish(false);
-}
-
-async function startClient(code) {
-  code = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (code.length !== 5) return toast('Enter the 5-letter room code');
-  show('lobby'); $('#roomCode').textContent = code; $('#lobbyStatus').textContent = 'Connecting…';
+function startOnline(code, create) {
+  show('lobby');
+  $('#roomCode').textContent = create ? '·····' : code;
+  $('#lobbyStatus').textContent = 'Connecting to game server…';
   $('#hostControls').classList.add('hidden'); $('#waitMsg').classList.add('hidden'); $('#playerList').innerHTML = '';
-  S = { role: 'client', code };
+  const me = { code, create };
+  S = { role: 'online', code };
   localStorage.setItem('ludo_last', JSON.stringify({ code, t: Date.now() }));
-  try {
-    S.net = await connectClient(code, myPid, st => onState(st), m => {
-      if (m.type === 'reject') { toast(m.reason); leave(); }
-    }, hb => { if (hb === 'gone') hbGone = true; else { hbGone = false; lastHb = Date.now(); } }, st => setNetStatus(st));
-  } catch {
-    $('#lobbyStatus').textContent = 'Could not connect. Check internet and the code.';
-    return;
-  }
-  lastHb = Date.now();
-  S.net.send({ type: 'join', name: myName() });
-  S.ping = setInterval(() => S && S.net && S.net.send({ type: 'ping' }), 10000);
-  setTimeout(() => { if (S && S.code === code && !room) $('#lobbyStatus').textContent = 'Room not found yet — check the code, or ask the host to keep the app open.'; }, 7000);
+  S.net = connectRoom({
+    code, pid: myPid, name: myName(), create,
+    onState: st => { if (S && S.code === code) { $('#lobbyStatus').textContent = ''; onState(st); } },
+    onDirect: m => {
+      if (!S || S.code !== code) return;
+      if (m.type === 'exists') { S.net.close(); S = null; startOnline(makeCode(), true); return; } // code taken → new one
+      if (m.type === 'reject') { toast(m.reason); localStorage.removeItem('ludo_last'); leave(true); }
+    },
+    onStatus: st => { if (S && S.code === code) setNetStatus(st); },
+  });
+  setTimeout(() => { if (S && S.code === code && !room) $('#lobbyStatus').textContent = 'Still connecting… check your internet.'; }, 8000);
 }
 
 function startLocal(humans, bots) {
-  const host = new Host('local', st => onState(st));
-  S = { role: 'local', host };
+  const io = {
+    emit: st => onState(JSON.parse(JSON.stringify(st))),
+    direct: () => { },
+    setTimer: at => { clearTimeout(io.t); if (at) io.t = setTimeout(() => S && S.host === host && host.runTimer(), Math.max(0, at - Date.now())); },
+  };
+  const host = new HostCore('local', io);
+  S = { role: 'local', host, io };
   const ps = [];
   for (let i = 0; i < humans; i++) ps.push({ pid: 'local' + i, name: humans === 1 ? myName() : 'Player ' + (i + 1), bot: false, online: true });
   for (let i = 0; i < bots; i++) ps.push({ pid: 'bot' + i, name: 'Computer ' + (i + 1), bot: true, online: true });
-  host.room.players = ps; host.room.hostPid = 'local0'; host.room.code = 'LOCAL';
+  host.room.players = ps; host.room.hostPid = 'local0'; host.room.code = 'LOCAL'; host.room.mode = 'local';
   host.handle({ type: 'start', pid: 'local0' });
 }
 
 function send(a) {
   if (!S) return;
-  if (S.role === 'client') S.net.send(a);
-  else S.host.handle({ ...a, pid: S.role === 'local' ? 'local0' : myPid });
+  if (S.role === 'online') S.net.send(a);
+  else S.host.handle({ ...a, pid: 'local0' });
 }
+const amHost = () => !!(S && room && (S.role === 'local' || room.hostPid === myPid));
 
-function leave() {
+function leave(silent) {
   if (S) {
-    if (S.role === 'client') { try { S.net.send({ type: 'leave' }); S.net.close(); } catch { } clearInterval(S.ping); localStorage.removeItem('ludo_last'); }
-    if (S.role === 'host') { clearTimeout(S.host.timer); clearInterval(S.host.presence); try { S.host.net && S.host.net.close(); } catch { } localStorage.removeItem('ludo_host'); }
-    if (S.role === 'local') clearTimeout(S.host.timer);
+    if (S.role === 'online') { try { if (!silent) S.net.send({ type: 'leave' }); } catch { } setTimeout(((n) => () => n.close())(S.net), 300); if (!silent) localStorage.removeItem('ludo_last'); }
+    if (S.role === 'local') clearTimeout(S.io.t);
   }
   S = null; room = null; anim = null; shownMove = 0; shownRoll = 0;
   seenChat = 0; unread = 0; updateBadges(); $('#chat').classList.add('hidden'); $('#chatList').innerHTML = '';
-  $('#banner').classList.add('hidden');
+  $('#modal').classList.add('hidden');
+  netOffline = false; $('#banner').classList.add('hidden');
   refreshResume();
   show('home');
 }
@@ -283,12 +104,9 @@ let netOffline = false;
 function setNetStatus(st) { netOffline = st === 'offline'; updateBanner(); }
 function updateBanner() {
   const b = $('#banner');
-  let msg = '';
-  if (netOffline) msg = 'Connection lost — reconnecting…';
-  else if (S && S.role === 'client' && room && room.phase !== 'lobby' && (hbGone || Date.now() - lastHb > 13000)) msg = 'Host is offline — waiting for host to come back…';
+  const msg = netOffline && S ? 'Connection lost — reconnecting… (the game keeps going on the server)' : '';
   b.textContent = msg; b.classList.toggle('hidden', !msg);
 }
-setInterval(updateBanner, 2000);
 
 // =====================================================================
 // STATE → UI
@@ -296,7 +114,6 @@ setInterval(updateBanner, 2000);
 let shownMove = 0, shownRoll = 0, anim = null, deadlineLocal = 0, totalLocal = 0, lastTurnKey = '';
 
 function onState(st) {
-  if (st === null) { if (S && S.role === 'client' && room) { toast('The host closed the room'); leave(); } return; }
   if (!st || (room && st.code === room.code && st.seq < room.seq)) return;
   const first = !room || room.code !== st.code;
   room = st;
@@ -334,19 +151,19 @@ function isMyTurn() {
 function renderLobby() {
   $('#roomCode').textContent = room.code;
   $('#pCount').textContent = room.players.length;
-  const amHost = S && S.role === 'host';
+  const isHost = room.hostPid === myPid;
   const order = room.players.length === 2 ? [0, 2] : [0, 1, 2, 3];
   $('#playerList').innerHTML = room.players.map((p, i) => `
     <li><span class="chip" style="background:${COLOR_HEX[COLORS[order[i]] ?? 'green']}"></span>
-    <span class="nm">${esc(p.name)}${p.pid === myPid ? ' (you)' : ''}${i === 0 ? ' 👑' : ''}${p.bot ? ' 🤖' : ''}</span>
+    <span class="nm">${esc(p.name)}${p.pid === myPid ? ' (you)' : ''}${p.pid === room.hostPid ? ' 👑' : ''}${!p.bot && !p.online ? ' (away)' : ''}${p.bot ? ' 🤖' : ''}</span>
     ${p.bot ? '' : `<span class="dot ${p.online ? '' : 'off'}"></span>`}
-    ${amHost && i > 0 ? `<button class="x" data-kick="${p.pid}">✕</button>` : ''}</li>`).join('');
+    ${isHost && p.pid !== room.hostPid ? `<button class="x" data-kick="${p.pid}">✕</button>` : ''}</li>`).join('');
   $$('[data-kick]').forEach(b => b.onclick = () => send({ type: 'kick', target: b.dataset.kick }));
-  $('#hostControls').classList.toggle('hidden', !amHost);
-  $('#waitMsg').classList.toggle('hidden', amHost);
+  $('#hostControls').classList.toggle('hidden', !isHost);
+  $('#waitMsg').classList.toggle('hidden', isHost);
   $('#btnStart').disabled = room.players.length < 2;
   $('#btnAddBot').disabled = room.players.length >= 4;
-  $('#lobbyStatus').textContent = amHost ? 'Keep this app open — your phone is the game referee.' : '';
+  $('#lobbyStatus').textContent = '';
 }
 
 const PIPS = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
@@ -412,9 +229,8 @@ function showResults() {
   if (!room || room.phase !== 'over') return;
   const g = room.game;
   const medals = ['🥇', '🥈', '🥉', '4️⃣'];
-  const amHost = S && (S.role === 'host' || S.role === 'local');
   modal(`<h2>Game Over</h2>${g.ranking.map((si, i) => `<div class="rank">${medals[i]} <span style="color:${COLOR_HEX[COLORS[g.seats[si].color]]};font-weight:800">${esc(g.seats[si].name)}</span></div>`).join('')}
-    ${amHost && S.role === 'host' ? '<button class="btn primary" id="again">Play again (same room)</button>' : ''}
+    ${S && S.role === 'online' && room.hostPid === myPid ? '<button class="btn primary" id="again">Play again (same room)</button>' : ''}
     <button class="btn ghost" id="quit">Back to menu</button>`);
   const a = $('#again'); if (a) a.onclick = () => { $('#modal').classList.add('hidden'); send({ type: 'again' }); };
   $('#quit').onclick = () => { $('#modal').classList.add('hidden'); leave(); };
@@ -442,7 +258,7 @@ function showFair() {
   <ul>
   <li>Every roll comes from your phone's <b>secure random generator</b> (<code>crypto.getRandomValues</code>), the same kind used for passwords and encryption.</li>
   <li>Each face 1–6 has exactly the same 1-in-6 chance. The dice <b>never</b> looks at the board, whose turn it is, or what number anyone needs.</li>
-  <li>In online games only the host's phone rolls, so no player can fake a number.</li>
+  <li>In online games the dice are rolled on the game server, not on anyone's phone, so no player can fake a number.</li>
   <li>Tap 📊 during a game to see every roll counted.</li>
   </ul>
   <p class="muted">Real randomness means streaks still happen — sometimes your opponent will get the 6 they need. That's luck, not the app.</p>`);
@@ -603,8 +419,13 @@ cv.addEventListener('pointerdown', e => {
 // =====================================================================
 // WIRING
 // =====================================================================
-$('#btnCreate').onclick = () => { myName(); startHost(null); };
-$('#btnJoin').onclick = () => { myName(); startClient($('#codeInput').value); };
+$('#btnCreate').onclick = () => { myName(); startOnline(makeCode(), true); };
+$('#btnJoin').onclick = () => {
+  myName();
+  const code = $('#codeInput').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 5) return toast('Enter the 5-letter room code');
+  startOnline(code, false);
+};
 $('#codeInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#btnJoin').click(); });
 $$('[data-local]').forEach(b => b.onclick = () => startLocal(+b.dataset.local, 0));
 $('#btnVsCpu').onclick = () => startLocal(1, 3);
@@ -630,15 +451,11 @@ function refreshResume() {
   const btn = $('#btnResume');
   btn.classList.add('hidden');
   try {
-    const h = JSON.parse(localStorage.getItem('ludo_host') || 'null');
-    if (h && Date.now() - h.t < 3 * 3600e3 && h.room.phase !== 'over') {
-      btn.textContent = `↻ Resume your room ${h.room.code}`; btn.classList.remove('hidden');
-      btn.onclick = () => startHost(h.room); return;
-    }
+    localStorage.removeItem('ludo_host'); // old version's data
     const c = JSON.parse(localStorage.getItem('ludo_last') || 'null');
-    if (c && Date.now() - c.t < 3 * 3600e3) {
+    if (c && Date.now() - c.t < 6 * 3600e3) {
       btn.textContent = `↻ Rejoin room ${c.code}`; btn.classList.remove('hidden');
-      btn.onclick = () => startClient(c.code);
+      btn.onclick = () => { myName(); startOnline(c.code, false); };
     }
   } catch { }
 }
