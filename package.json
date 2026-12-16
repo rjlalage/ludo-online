@@ -3,13 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "description": "Online 4-player Ludo with truly fair dice",
-  "scripts": { "test": "node test/sim.mjs" },
+  "scripts": {
+    "test": "node test/sim.mjs"
+  },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
     "@capacitor/core": "^7.0.0"
   },
   "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
     "@capacitor/cli": "^7.0.0",
-    "@capacitor/assets": "^3.0.5"
+    "wrangler": "^4.173.1"
   }
 }

@@ -11,7 +11,7 @@ generator — each face has exactly a 1-in-6 chance and the dice never looks at 
 1. Enter your name → **Create Online Room**.
 2. Tap **Share link** and send it on WhatsApp (or tell friends the 5-letter code).
 3. Friends open the app → type the code → **Join**. 2–4 players; add computers for empty seats.
-4. Host taps **Start**. Keep the host's app open — the host phone is the referee that rolls the dice.
+4. Room creator taps **Start**. The game runs on a free Cloudflare server (`worker/`), so anyone — even the creator — can close the app and rejoin; the game keeps going.
 
 ## Rules
 - Roll a 6 to bring a token out. A 6, a capture, or reaching home gives another roll.
