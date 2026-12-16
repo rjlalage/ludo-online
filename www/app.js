@@ -53,7 +53,7 @@ class Host {
     let changed = false;
     for (const p of this.room.players) {
       if (p.bot || p.pid === myPid) continue;
-      const on = Date.now() - (this.lastSeen[p.pid] || 0) < 25000;
+      const on = Date.now() - (this.lastSeen[p.pid] || 0) < 75000;
       if (p.online !== on) {
         p.online = on; changed = true;
         const si = this.seatOf(p.pid); if (si >= 0) this.room.game.seats[si].online = on;
@@ -193,8 +193,7 @@ class Host {
       return;
     }
     if (this.mode === 'online') {
-      const offline = seat.online === false; // player has left/closed app → don't make everyone wait
-      this.turnTotal = offline ? 8000 : TURN_MS;
+      this.turnTotal = TURN_MS; // everyone always gets the full minute (even if their app is in the background)
       this.deadline = Date.now() + wait + this.turnTotal;
       this.timer = setTimeout(() => {
         if (!g.rolled) this.handle({ type: 'roll', pid: '__host__', auto: true });
